@@ -1,4 +1,5 @@
 #include "port_runtime_config.h"
+#include "port_reborn.h"
 #include "port_touch_controls.h"
 
 #include <SDL3/SDL.h>
@@ -67,6 +68,37 @@ static_assert(AxisEntered(-1, -20000) == 0, "easing back from full left is not a
 static_assert(AxisEntered(-1, 20000) == 1, "flicking straight across to the other half is a press");
 static_assert(AxisEntered(1, 0) == 0, "returning to rest is not a press");
 
+/* Physical key for a keyboard bind. Binds are stored as keycodes, which
+ * follow the active layout: under a Russian layout no key produces 'i', so
+ * SDL_GetScancodeFromKey(SDLK_I) is UNKNOWN and the bind never fires (coop
+ * player 2's I/J/K/L/U/O/H/Y, player 1's X/Z/A/S...). Letters and digits the
+ * layout cannot type fall back to their US-QWERTY position. */
+SDL_Scancode BindScancode(SDL_Keycode key) {
+    if (key == SDLK_UNKNOWN)
+        return SDL_SCANCODE_UNKNOWN;
+    SDL_Scancode sc = SDL_GetScancodeFromKey(key, nullptr);
+    if (sc != SDL_SCANCODE_UNKNOWN)
+        return sc;
+    if (key >= SDLK_A && key <= SDLK_Z)
+        return (SDL_Scancode)(SDL_SCANCODE_A + (key - SDLK_A));
+    if (key >= SDLK_1 && key <= SDLK_9)
+        return (SDL_Scancode)(SDL_SCANCODE_1 + (key - SDLK_1));
+    if (key == SDLK_0)
+        return SDL_SCANCODE_0;
+    return SDL_SCANCODE_UNKNOWN;
+}
+
+/* Does this KEY_DOWN event press the bound key (by keycode, or by physical
+ * position when the layout cannot type the bound character)? */
+bool KeyEventMatches(SDL_Keycode key, const SDL_Event* e) {
+    if (key == SDLK_UNKNOWN)
+        return false;
+    if (key == e->key.key)
+        return true;
+    const SDL_Scancode sc = BindScancode(key);
+    return sc != SDL_SCANCODE_UNKNOWN && sc == e->key.scancode;
+}
+
 struct Def {
     PortInput input;
     const char* name;
@@ -94,6 +126,23 @@ const std::array<Def, PORT_INPUT_COUNT> kDefaults = { {
     /* Roll attack: keyboard D + R3 (right stick click). R3 is unused by the
      * base game and sits near the movement stick for a direction+macro press. */
     { PORT_INPUT_ROLL_ATTACK, "roll_attack", { "SDLK:0x00000064", "SDL_GAMEPAD:0x00000008" } },
+} };
+
+/* Coop player 2 keyboard defaults (GBA buttons; SELECT stays with player 1,
+ * who owns dialogue). I/J/K/L move, U = B (sword), O = A, H = R, Y = L,
+ * N = Start (player 2's pause menu). P is avoided: it is the practice-mode
+ * pause key. A
+ * second gamepad (see p2_gamepad) uses player 1's pad bindings. */
+const std::array<Def, 9> kP2Defaults = { {
+    { PORT_INPUT_START, "start", { "SDLK:0x0000006e" } },
+    { PORT_INPUT_A, "a", { "SDLK:0x0000006f" } },
+    { PORT_INPUT_B, "b", { "SDLK:0x00000075" } },
+    { PORT_INPUT_RIGHT, "right", { "SDLK:0x0000006c" } },
+    { PORT_INPUT_LEFT, "left", { "SDLK:0x0000006a" } },
+    { PORT_INPUT_UP, "up", { "SDLK:0x00000069" } },
+    { PORT_INPUT_DOWN, "down", { "SDLK:0x0000006b" } },
+    { PORT_INPUT_R, "r", { "SDLK:0x00000068" } },
+    { PORT_INPUT_L, "l", { "SDLK:0x00000079" } },
 } };
 
 u8 sScale = 3;
@@ -276,10 +325,8 @@ int sCapturingInput = -1;
  * (multiple bindings per action); false = replace. Set by BeginAddBinding /
  * BeginCaptureBinding respectively. */
 bool sCaptureAppend = false;
-/* Last half each axis sat in, and the half the current event's axis just
- * entered (0 if none). Fed once per event by Port_Config_TrackAxisEvent.
- * chisle: keyed by axis only; key by gamepad id too if two pads fight. */
-Sint8 sAxisZone[SDL_GAMEPAD_AXIS_COUNT] = {};
+/* Half the current event's axis just entered (0 if none). Previous
+ * positions belong to each connected gamepad separately. */
 Sint8 sAxisEnteredDir = 0;
 /* Edge-detection cache. Set when the corresponding SDL key/button event
  * arrives during the frame; cleared by Port_Config_ClearInputEdges()
@@ -287,7 +334,91 @@ Sint8 sAxisEnteredDir = 0;
  * between two polls) that the polled-state path would otherwise miss
  * — useful for frame-perfect rolls / spin-attack inputs. */
 std::array<bool, PORT_INPUT_COUNT> sEdgePressed{};
-std::vector<SDL_Gamepad*> sPads;
+/* Coop player 2: keyboard binds (from p2_bindings) and its own edge cache. */
+std::array<std::vector<Bind>, PORT_INPUT_COUNT> sBindsP2;
+std::array<bool, PORT_INPUT_COUNT> sEdgePressedP2{};
+/* p2_gamepad: "auto" = the second connected pad belongs to player 2,
+ * "first" = the first (or only) pad does, "none" = player 2 is keyboard-only. */
+std::string sP2Gamepad = "auto";
+std::string sNextP2Gamepad = "auto";
+/* Which connected pad is whose, by SDL instance id (0 = none). Assigned as
+ * pads connect (OpenGamepad), cleared when they disconnect; a pad that
+ * connects later fills the empty role — player 1's first in "auto". So
+ * unplugging player 1's pad doesn't move player 2's pad to player 1, and
+ * plugging one back in restores player 1. */
+SDL_JoystickID sPadRoleP1 = 0;
+SDL_JoystickID sPadRoleP2 = 0;
+bool sCoopP2Join = false;
+/* true = one shared heart bar (the old prototype); false = each Link its own. */
+bool sCoopSharedHearts = false;
+struct GamepadState {
+    SDL_JoystickID id;
+    SDL_Gamepad* pad;
+    std::array<Sint8, SDL_GAMEPAD_AXIS_COUNT> axisZones{};
+    std::array<bool, SDL_GAMEPAD_BUTTON_COUNT> consumed{};
+    bool back = false;
+    bool start = false;
+};
+std::vector<GamepadState> sPads;
+bool sWindowUnfocused = false;
+bool sAppBackground = false;
+bool sAllowBackgroundInput = false;
+
+GamepadState* FindPad(SDL_JoystickID id) {
+    for (auto& state : sPads) {
+        if (state.id == id)
+            return &state;
+    }
+    return nullptr;
+}
+
+bool P2InputEnabled() {
+    return Port_Config_CoopP2JoinEnabled();
+}
+
+/* In 360 mode the analog bridge owns left-stick directions. Stamping
+ * the same axis again as a digital D-pad at a fixed 50% threshold would
+ * bypass its deadzone and neutral check (including during P2 join).
+ * Keep other axis actions and all bindings in 8-way mode. */
+bool DigitalAxisEnabled(PortInput input, SDL_GamepadAxis axis) {
+    return (axis != SDL_GAMEPAD_AXIS_LEFTX && axis != SDL_GAMEPAD_AXIS_LEFTY) ||
+           input < PORT_INPUT_RIGHT || input > PORT_INPUT_DOWN ||
+           !Port_Reborn_IsEnabled(REBORN_FEAT_ANALOG_360_MOVEMENT);
+}
+
+/* Port_PumpEvents consumes these as system commands. Held-key polling
+ * must not turn a shortcut into a late P2 press. */
+bool ReservedShortcut(SDL_Keycode key) {
+    return (key >= SDLK_F1 && key <= SDLK_F12) || key == SDLK_TAB || key == SDLK_BACKSLASH ||
+           key == SDLK_LEFTBRACKET || key == SDLK_RIGHTBRACKET || key == SDLK_P || key == SDLK_PERIOD ||
+           key == SDLK_APOSTROPHE || key == SDLK_SEMICOLON;
+}
+
+bool P1OwnsScan(SDL_Scancode scan) {
+    for (const auto& action : sBinds)
+        for (const Bind& b : action)
+            if (BindScancode(b.key) == scan)
+                return true;
+    return false;
+}
+
+/* Port_Config_Load can run before SDL has a keyboard layout. Keep both
+ * sets of bindings intact so freeing a key on P1 immediately restores P2. */
+void WarnP2KeyConflicts() {
+    for (const auto& d : kP2Defaults) {
+        for (const Bind& p2 : sBindsP2[d.input]) {
+            if (p2.key == SDLK_UNKNOWN)
+                continue;
+            bool conflict = ReservedShortcut(p2.key);
+            for (const auto& action : sBinds)
+                for (const Bind& p1 : action)
+                    conflict |= p1.key == p2.key;
+            if (conflict)
+                fprintf(stderr, "[CONFIG] P2 %s: key 0x%x reserved by P1 or a shortcut; choose another p2_bindings key.\n",
+                        d.name, (unsigned)p2.key);
+        }
+    }
+}
 std::filesystem::path sConfigPath = "config.json";
 nlohmann::json sConfigJson;
 const std::array<u32, 9> kFpsPresets = { 0, 30, 60, 75, 90, 120, 144, 150, 240 };
@@ -335,6 +466,8 @@ struct ScaleCfg {
 
 const BoolCfg kBoolCfg[] = {
     { "port_settings_menu", &sPortSettingsMenuEnabled, true },
+    { "coop_p2_join", &sCoopP2Join, false },
+    { "coop_shared_hearts", &sCoopSharedHearts, false },
     { "autosave_enabled", &sAutosaveEnabled, true },
     { "widescreen_enabled", &sWidescreenEnabled, true },
     { "console_parity", &sConsoleParity, false },
@@ -403,6 +536,7 @@ const IntCfg kIntCfg[] = {
 };
 const StrCfg kStrCfg[] = {
     { "upscale_method", &sUpscaleMethod, "nearest" },
+    { "p2_gamepad", &sNextP2Gamepad, "auto" },
     { "active_save_profile", &sActiveSaveProfile, "tmc.sav" },
     { "tts_voice", &sTtsVoice, "" },
     { "tts_language", &sTtsLanguage, "" },
@@ -464,6 +598,13 @@ nlohmann::json DefaultsJson(void) {
         j["bindings"][d.name] = nlohmann::json::array();
         for (const char* bind : d.binds) {
             j["bindings"][d.name].push_back(bind);
+        }
+    }
+    j["p2_bindings"] = nlohmann::json::object();
+    for (const auto& d : kP2Defaults) {
+        j["p2_bindings"][d.name] = nlohmann::json::array();
+        for (const char* bind : d.binds) {
+            j["p2_bindings"][d.name].push_back(bind);
         }
     }
     return j;
@@ -599,6 +740,7 @@ std::string FormatBindForJson(const Bind& b) {
 
 #ifdef launcher
 static void WriteBindingsJsonFromState(void) {
+    WarnP2KeyConflicts();
     for (const auto& d : kDefaults) {
         nlohmann::json arr = nlohmann::json::array();
         for (const Bind& b : sBinds[d.input]) {
@@ -744,11 +886,8 @@ extern "C" void Port_Config_SetGamepadBindExclusive(PortInput input, int sdl_gam
 } // namespace
 
 static SDL_Gamepad* OpenGamepad(SDL_JoystickID id) {
-    for (SDL_Gamepad* pad : sPads) {
-        if (SDL_GetGamepadID(pad) == id) {
-            return pad;
-        }
-    }
+    if (GamepadState* state = FindPad(id))
+        return state->pad;
     if (!SDL_IsGamepad(id)) {
         SDL_Log("SDL device is not a gamepad: %s", SDL_GetGamepadNameForID(id));
         return nullptr;
@@ -756,16 +895,30 @@ static SDL_Gamepad* OpenGamepad(SDL_JoystickID id) {
     SDL_Gamepad* pad = SDL_OpenGamepad(id);
     SDL_Log("Gamepad %s: %s", pad ? "connected" : "open failed", SDL_GetGamepadNameForID(id));
     if (pad) {
-        sPads.push_back(pad);
+        sPads.push_back({ id, pad });
+        if (sP2Gamepad == "first") {
+            if (sPadRoleP2 == 0)
+                sPadRoleP2 = id;
+            else if (sPadRoleP1 == 0)
+                sPadRoleP1 = id;
+        } else if (sPadRoleP1 == 0) {
+            sPadRoleP1 = id;
+        } else if (sPadRoleP2 == 0 && sP2Gamepad != "none") {
+            sPadRoleP2 = id;
+        }
     }
     return pad;
 }
 
 static void CloseGamepad(SDL_JoystickID id) {
     for (auto it = sPads.begin(); it != sPads.end(); ++it) {
-        if (SDL_GetGamepadID(*it) == id) {
-            SDL_Log("Gamepad disconnected: %s", SDL_GetGamepadName(*it));
-            SDL_CloseGamepad(*it);
+        if (it->id == id) {
+            SDL_Log("Gamepad disconnected: %s", SDL_GetGamepadName(it->pad));
+            if (sPadRoleP1 == id)
+                sPadRoleP1 = 0;
+            if (sPadRoleP2 == id)
+                sPadRoleP2 = 0;
+            SDL_CloseGamepad(it->pad);
             sPads.erase(it);
             return;
         }
@@ -808,11 +961,14 @@ extern "C" void Port_Config_Load(const char* path) {
             *e.var = JsonValue(j, e.key, e.def);
         for (const auto& e : kStrCfg)
             *e.var = JsonValue(j, e.key, std::string(e.def));
+        if (sPads.empty())
+            sP2Gamepad = sNextP2Gamepad;
         for (const auto& e : kFloatCfg)
             *e.var = JsonValue(j, e.key, (float)e.def);
         // Match the runtime setter: tiny positive factors overflow the BIOS
         // frame-period conversion or stall the game for hours.
         sPracticeSlowmo = std::min(1.0f, std::max(0.05f, sPracticeSlowmo));
+        sAnalogDeadzone = std::min(0.95f, std::max(0.0f, sAnalogDeadzone));
         for (const auto& e : kScaleCfg) {
             int v = JsonValue(j, e.key, e.def);
             *e.var = (v >= e.lo && v <= e.hi) ? (u8)v : (u8)e.def;
@@ -909,6 +1065,31 @@ extern "C" void Port_Config_Load(const char* path) {
         const auto& b = j.contains("bindings") ? j["bindings"] : empty;
         for (const auto& d : kDefaults) {
             LoadBinds(d.input, b.contains(d.name) ? b[d.name] : DefaultsJson()["bindings"][d.name]);
+        }
+        for (auto& v : sBindsP2) {
+            v.clear();
+        }
+        const auto& b2 = j.contains("p2_bindings") && j["p2_bindings"].is_object() ? j["p2_bindings"] : empty;
+        const nlohmann::json p2Defaults = DefaultsJson()["p2_bindings"];
+        for (const auto& d : kP2Defaults) {
+            /* By value: a reference into a temporary DefaultsJson() dangles
+             * past this statement (player 2 then had no keys at all). */
+            const nlohmann::json v = b2.contains(d.name) ? b2[d.name] : p2Defaults[d.name];
+            for (const auto& it : (v.is_array() ? v : nlohmann::json::array({ v }))) {
+                if (it.is_string() && it.get<std::string>().rfind("SDLK:", 0) == 0) {
+                    Bind kb;
+                    kb.key = static_cast<SDL_Keycode>(std::strtoul(it.get<std::string>().c_str() + 5, nullptr, 0));
+                    sBindsP2[d.input].push_back(kb);
+                }
+            }
+        }
+        WarnP2KeyConflicts();
+        if (getenv("TMC_P2_INPUT_LOG")) {
+            size_t n = 0;
+            for (const auto& v2 : sBindsP2)
+                n += v2.size();
+            fprintf(stderr, "[p2-keys] loaded %zu player-2 key binds (p2_bindings %s)\n", n,
+                    b2.empty() ? "absent: defaults" : "from config");
         }
     };
 
@@ -1392,6 +1573,11 @@ extern "C" void Port_Config_CycleTargetFps(int direction) {
  * needing the GAMEPAD_ADDED event to flow through the poll loop. */
 static void Port_Config_RescanGamepads(bool verbose) {
     const bool hadPads = !sPads.empty();
+    /* A dropped remove event must not keep an old role occupied. */
+    for (size_t i = sPads.size(); i > 0; --i) {
+        if (!SDL_GamepadConnected(sPads[i - 1].pad))
+            CloseGamepad(sPads[i - 1].id);
+    }
     int count = 0;
     SDL_JoystickID* ids = SDL_GetGamepads(&count);
     if (verbose) {
@@ -1450,6 +1636,23 @@ static void PersistBinds(PortInput input) {
     }
     sConfigJson["bindings"][name] = arr;
     SaveConfig();
+}
+
+/* The gamepad that belongs to coop player 2 (nullptr = none); see
+ * sP2Gamepad. Player 1 reads every other pad. */
+static GamepadState* P2PadState(void) {
+    if (sP2Gamepad == "none" || sPadRoleP2 == 0 || !P2InputEnabled())
+        return nullptr;
+    return FindPad(sPadRoleP2);
+}
+
+static SDL_Gamepad* P2Pad(void) {
+    GamepadState* state = P2PadState();
+    return state ? state->pad : nullptr;
+}
+
+static bool IsP2PadId(SDL_JoystickID id) {
+    return id != 0 && id == sPadRoleP2 && sP2Gamepad != "none" && P2InputEnabled();
 }
 
 extern "C" void Port_Config_HandleEvent(const SDL_Event* e) {
@@ -1516,6 +1719,8 @@ extern "C" void Port_Config_HandleEvent(const SDL_Event* e) {
                 sBinds[target].clear();
             sBinds[target].push_back(newBind);
             PersistBinds(target);
+            if (newBind.key != SDLK_UNKNOWN)
+                WarnP2KeyConflicts();
             sCapturingInput = -1;
             sCaptureAppend = false;
             return;
@@ -1528,23 +1733,58 @@ extern "C" void Port_Config_HandleEvent(const SDL_Event* e) {
         CloseGamepad(e->gdevice.which);
         Port_TouchControls_SetGamepadAvailable(!sPads.empty());
     } else if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) {
+        /* ponytail: debug knob — TMC_P2_INPUT_LOG=1 logs every key press with
+         * the P1 / P2 inputs it maps to (layout / binding diagnosis). */
+        static int sKeyLog = -1;
+        if (sKeyLog < 0)
+            sKeyLog = getenv("TMC_P2_INPUT_LOG") != nullptr;
+        if (sKeyLog) {
+            std::string p1, p2;
+            for (size_t i = 0; i < PORT_INPUT_COUNT; i++) {
+                for (const Bind& b : sBinds[i])
+                    if (KeyEventMatches(b.key, e)) {
+                        p1 += std::to_string(i) + " ";
+                        break;
+                    }
+                for (const Bind& b : sBindsP2[i])
+                    if (KeyEventMatches(b.key, e)) {
+                        p2 += std::to_string(i) + " ";
+                        break;
+                    }
+            }
+            fprintf(stderr, "[key] keycode=0x%x scancode=%d -> P1 [%s] P2 [%s]\n", (unsigned)e->key.key,
+                    (int)e->key.scancode, p1.c_str(), p2.c_str());
+        }
         /* Stamp every PortInput whose binding includes this key as
          * "pressed this frame" so the engine sees the press even if
          * the matching release arrives before the next poll. */
+        bool p1Pressed = false;
         for (size_t i = 0; i < PORT_INPUT_COUNT; i++) {
             for (const Bind& b : sBinds[i]) {
-                if (b.key != SDLK_UNKNOWN && b.key == e->key.key) {
+                if (KeyEventMatches(b.key, e)) {
                     sEdgePressed[i] = true;
+                    p1Pressed = true;
+                    break;
+                }
+            }
+        }
+        if (p1Pressed || !P2InputEnabled())
+            return;
+        for (size_t i = 0; i < PORT_INPUT_COUNT; i++) {
+            for (const Bind& b : sBindsP2[i]) {
+                if (!ReservedShortcut(b.key) && KeyEventMatches(b.key, e)) {
+                    sEdgePressedP2[i] = true;
                     break;
                 }
             }
         }
     } else if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
         Port_TouchControls_NotifyGamepadUsed();
+        auto& edges = IsP2PadId(e->gbutton.which) ? sEdgePressedP2 : sEdgePressed;
         for (size_t i = 0; i < PORT_INPUT_COUNT; i++) {
             for (const Bind& b : sBinds[i]) {
                 if (b.pad >= 0 && b.pad < SDL_GAMEPAD_BUTTON_COUNT && b.pad == (SDL_GamepadButton)e->gbutton.button) {
-                    sEdgePressed[i] = true;
+                    edges[i] = true;
                     break;
                 }
             }
@@ -1552,11 +1792,13 @@ extern "C" void Port_Config_HandleEvent(const SDL_Event* e) {
     } else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
                (e->gaxis.value > kAxisThreshold || e->gaxis.value < -kAxisThreshold)) {
         Port_TouchControls_NotifyGamepadUsed();
+        auto& edges = IsP2PadId(e->gaxis.which) ? sEdgePressedP2 : sEdgePressed;
         for (size_t i = 0; i < PORT_INPUT_COUNT; i++) {
             for (const Bind& b : sBinds[i]) {
                 if (b.axis >= 0 && b.axis < SDL_GAMEPAD_AXIS_COUNT && b.axis == (SDL_GamepadAxis)e->gaxis.axis &&
+                    DigitalAxisEnabled((PortInput)i, b.axis) &&
                     AxisPastThreshold(e->gaxis.value, b.axisDir, kAxisThreshold)) {
-                    sEdgePressed[i] = true;
+                    edges[i] = true;
                     break;
                 }
             }
@@ -1566,6 +1808,143 @@ extern "C" void Port_Config_HandleEvent(const SDL_Event* e) {
 
 extern "C" void Port_Config_ClearInputEdges(void) {
     sEdgePressed.fill(false);
+    sEdgePressedP2.fill(false);
+}
+
+extern "C" void Port_Config_TestForceEdgeP2(PortInput input) {
+    if (input >= 0 && input < PORT_INPUT_COUNT) {
+        sEdgePressedP2[input] = true;
+    }
+}
+
+extern "C" bool Port_Config_CoopP2JoinEnabled(void) {
+    return sCoopP2Join && !sConsoleParity;
+}
+
+extern "C" bool Port_Config_GetCoopP2Join(void) {
+    return sCoopP2Join;
+}
+
+extern "C" void Port_Config_SetCoopP2Join(bool on) {
+    if (sCoopP2Join == on)
+        return;
+    sCoopP2Join = on;
+    sConfigJson["coop_p2_join"] = on;
+    SaveConfig();
+}
+
+extern "C" bool Port_Config_CoopSharedHearts(void) {
+    return sCoopSharedHearts;
+}
+
+extern "C" void Port_Config_SetCoopSharedHearts(bool on) {
+    if (sCoopSharedHearts == on)
+        return;
+    sCoopSharedHearts = on;
+    sConfigJson["coop_shared_hearts"] = on;
+    SaveConfig();
+}
+
+extern "C" int Port_Config_GetP2GamepadMode(bool nextLaunch) {
+    const auto& mode = nextLaunch ? sNextP2Gamepad : sP2Gamepad;
+    return mode == "first" ? PORT_P2_PAD_FIRST : mode == "none" ? PORT_P2_PAD_NONE : PORT_P2_PAD_AUTO;
+}
+
+extern "C" void Port_Config_SetP2GamepadMode(int mode) {
+    static const char* const names[] = { "auto", "first", "none" };
+    if (mode < PORT_P2_PAD_AUTO || mode > PORT_P2_PAD_NONE ||
+        mode == Port_Config_GetP2GamepadMode(true))
+        return;
+    sNextP2Gamepad = names[mode];
+    sConfigJson["p2_gamepad"] = sNextP2Gamepad;
+    SaveConfig();
+}
+
+extern "C" const char* Port_Config_P2GamepadName(void) {
+    SDL_Gamepad* pad = P2Pad();
+    return pad ? SDL_GetGamepadName(pad) : nullptr;
+}
+
+extern "C" bool Port_Config_P2BindingLabel(PortInput input, bool gamepad, char* out, size_t cap) {
+    if (!out || !cap)
+        return false;
+    *out = '\0';
+    if (input < 0 || input >= PORT_INPUT_COUNT)
+        return false;
+    bool available = false;
+    std::string label;
+    for (const Bind& b : (gamepad ? sBinds : sBindsP2)[input]) {
+        const char* name = nullptr;
+        bool reserved = false;
+        char axis[48];
+        if (!gamepad && b.key != SDLK_UNKNOWN) {
+            name = SDL_GetKeyName(b.key);
+            const SDL_Scancode sc = BindScancode(b.key);
+            reserved = ReservedShortcut(b.key) || (sc != SDL_SCANCODE_UNKNOWN && P1OwnsScan(sc));
+        } else if (gamepad && b.pad != SDL_GAMEPAD_BUTTON_INVALID) {
+            name = SDL_GetGamepadStringForButton(b.pad);
+        } else if (gamepad && b.axis != SDL_GAMEPAD_AXIS_INVALID && DigitalAxisEnabled(input, b.axis)) {
+            FormatAxisName(b.axis, b.axisDir, axis, sizeof(axis));
+            name = axis;
+        }
+        if (name && *name) {
+            if (!label.empty())
+                label += " / ";
+            label += name;
+            if (reserved)
+                label += " (reserved)";
+            else
+                available = true;
+        }
+    }
+    std::snprintf(out, cap, "%s", label.empty() ? "-" : label.c_str());
+    return available;
+}
+
+/* Coop player 2's buttons: its keyboard binds (p2_bindings), its edge cache,
+ * and its gamepad (P2Pad) read through player 1's pad bindings. */
+extern "C" bool Port_Config_InputPressedP2(PortInput input) {
+    if (input < 0 || input >= PORT_INPUT_COUNT || !P2InputEnabled()) {
+        return false;
+    }
+    {
+        /* TMC_P2_INPUT_LOG: once, how each P2 key resolves under the active
+         * keyboard layout (needs the real video driver for the keymap). */
+        static bool sLogged = false;
+        if (!sLogged && getenv("TMC_P2_INPUT_LOG")) {
+            sLogged = true;
+            for (size_t i = 0; i < PORT_INPUT_COUNT; i++)
+                for (const Bind& b : sBindsP2[i])
+                    fprintf(stderr, "[p2-keys] input %zu keycode=0x%x GetScancodeFromKey=%d BindScancode=%d\n", i,
+                            (unsigned)b.key, (int)SDL_GetScancodeFromKey(b.key, nullptr), (int)BindScancode(b.key));
+        }
+    }
+    if (!sConsoleParity && sEdgePressedP2[input]) {
+        return true;
+    }
+    int count = 0;
+    const bool* keys = SDL_GetKeyboardState(&count);
+    for (const Bind& b : sBindsP2[input]) {
+        SDL_Scancode scan = BindScancode(b.key);
+        if (scan != SDL_SCANCODE_UNKNOWN && (int)scan < count && keys[scan] &&
+            !ReservedShortcut(b.key) && !P1OwnsScan(scan)) {
+            return true;
+        }
+    }
+    if (GamepadState* state = P2PadState()) {
+        SDL_Gamepad* pad = state->pad;
+        for (const Bind& b : sBinds[input]) {
+            if (b.pad >= 0 && b.pad < SDL_GAMEPAD_BUTTON_COUNT && !state->consumed[b.pad] &&
+                SDL_GetGamepadButton(pad, b.pad)) {
+                return true;
+            }
+            if (b.axis >= 0 && b.axis < SDL_GAMEPAD_AXIS_COUNT && DigitalAxisEnabled(input, b.axis) &&
+                AxisPastThreshold(SDL_GetGamepadAxis(pad, b.axis), b.axisDir, kAxisThreshold)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 /* Test-only input seam. Stamps the per-frame edge cache for `input` exactly
@@ -1603,28 +1982,93 @@ extern "C" bool Port_Config_InputEdgePressed(PortInput input) {
     }
     return false;
 }
-/* True when the SDL event is a fresh "down" (key press, gamepad button
- * press, or axis crossing the trigger threshold) bound to `input`. Mirrors
- * the matching in Port_Config_HandleEvent but reports a single input rather
- * than stamping the edge cache — used by callers that consume an input
- * while game KEYINPUT is masked (e.g. closing the file-select setup
- * sidebar with its open button). Key repeats are ignored so a held key
- * fires once. */
+
+/* A practice command must not also join P2, move a cursor or equip an
+ * item. Ignore only the triggering button until its own release. */
+extern "C" bool Port_Config_ConsumeP2Shortcut(const SDL_Event* e) {
+    if (e->type != SDL_EVENT_GAMEPAD_BUTTON_DOWN || e->gbutton.button >= SDL_GAMEPAD_BUTTON_COUNT ||
+        !IsP2PadId(e->gbutton.which))
+        return false;
+    GamepadState* state = FindPad(e->gbutton.which);
+    if (!state)
+        return false;
+    state->consumed[e->gbutton.button] = true;
+    return true;
+}
+
+extern "C" bool Port_Config_GameInputSuspended(void) {
+#ifdef __ANDROID__
+    /* SDLActivity handles Android pause/resume and multi-window focus. */
+    return false;
+#else
+    return sAppBackground || (sWindowUnfocused && !sAllowBackgroundInput);
+#endif
+}
+
+extern "C" SDL_GamepadButton Port_Config_GamepadShortcut(const SDL_Event* e) {
+    if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST || e->type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+        sWindowUnfocused = e->type == SDL_EVENT_WINDOW_FOCUS_LOST;
+        sAllowBackgroundInput = SDL_GetHintBoolean(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, false);
+    }
+    if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND || e->type == SDL_EVENT_DID_ENTER_BACKGROUND ||
+        e->type == SDL_EVENT_DID_ENTER_FOREGROUND)
+        sAppBackground = e->type != SDL_EVENT_DID_ENTER_FOREGROUND;
+    if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST || e->type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
+        e->type == SDL_EVENT_DID_ENTER_BACKGROUND || e->type == SDL_EVENT_GAMEPAD_REMAPPED) {
+        for (auto& state : sPads) {
+            if (e->type == SDL_EVENT_GAMEPAD_REMAPPED && e->gdevice.which != state.id)
+                continue;
+            state.back = state.start = false;
+            state.axisZones.fill(0);
+        }
+        return SDL_GAMEPAD_BUTTON_INVALID;
+    }
+    const bool down = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+    if (!down && e->type != SDL_EVENT_GAMEPAD_BUTTON_UP)
+        return SDL_GAMEPAD_BUTTON_INVALID;
+    GamepadState* state = FindPad(e->gbutton.which);
+    if (!state)
+        return SDL_GAMEPAD_BUTTON_INVALID;
+    if (e->gbutton.button < SDL_GAMEPAD_BUTTON_COUNT)
+        state->consumed[e->gbutton.button] = false;
+    if (sCapturingInput >= 0 || Port_Config_GameInputSuspended()) {
+        state->back = state->start = false;
+        return SDL_GAMEPAD_BUTTON_INVALID;
+    }
+    const auto button = (SDL_GamepadButton)e->gbutton.button;
+    if (button == SDL_GAMEPAD_BUTTON_BACK)
+        state->back = down;
+    if (button == SDL_GAMEPAD_BUTTON_START)
+        state->start = down;
+    if (!down || !state->back)
+        return SDL_GAMEPAD_BUTTON_INVALID;
+    if (state->start) {
+        state->back = state->start = false;
+        return SDL_GAMEPAD_BUTTON_START;
+    }
+    return button == SDL_GAMEPAD_BUTTON_BACK ? SDL_GAMEPAD_BUTTON_INVALID : button;
+}
+
 extern "C" void Port_Config_TrackAxisEvent(const SDL_Event* e) {
     sAxisEnteredDir = 0;
     if (e->type != SDL_EVENT_GAMEPAD_AXIS_MOTION || e->gaxis.axis >= SDL_GAMEPAD_AXIS_COUNT)
         return;
-    sAxisEnteredDir = AxisEntered(sAxisZone[e->gaxis.axis], e->gaxis.value);
-    sAxisZone[e->gaxis.axis] = AxisZone(e->gaxis.value);
+    if (GamepadState* state = FindPad(e->gaxis.which)) {
+        Sint8& zone = state->axisZones[e->gaxis.axis];
+        sAxisEnteredDir = AxisEntered(zone, e->gaxis.value);
+        zone = AxisZone(e->gaxis.value);
+    }
 }
 
+/* Detect a fresh press while game input is masked, e.g. to close the
+ * randomizer sidebar. Only the first crossing of a threshold counts. */
 extern "C" bool Port_Config_EventIsInputDown(const SDL_Event* e, PortInput input) {
     if (input < 0 || input >= PORT_INPUT_COUNT) {
         return false;
     }
     if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) {
         for (const Bind& b : sBinds[input]) {
-            if (b.key != SDLK_UNKNOWN && b.key == e->key.key) {
+            if (KeyEventMatches(b.key, e)) {
                 return true;
             }
         }
@@ -1671,16 +2115,20 @@ extern "C" bool Port_Config_InputPressed(PortInput input) {
     int count = 0;
     const bool* keys = SDL_GetKeyboardState(&count);
     for (const Bind& b : sBinds[input]) {
-        SDL_Scancode scan = b.key == SDLK_UNKNOWN ? SDL_SCANCODE_UNKNOWN : SDL_GetScancodeFromKey(b.key, nullptr);
+        SDL_Scancode scan = BindScancode(b.key);
         if (scan != SDL_SCANCODE_UNKNOWN && (int)scan < count && keys[scan]) {
             return true;
         }
-        for (SDL_Gamepad* pad : sPads) {
+        for (const auto& state : sPads) {
+            if (IsP2PadId(state.id)) {
+                continue; /* coop player 2's pad */
+            }
+            SDL_Gamepad* pad = state.pad;
             if (b.pad >= 0 && b.pad < SDL_GAMEPAD_BUTTON_COUNT && SDL_GetGamepadButton(pad, b.pad)) {
                 Port_TouchControls_NotifyGamepadUsed();
                 return true;
             }
-            if (b.axis >= 0 && b.axis < SDL_GAMEPAD_AXIS_COUNT &&
+            if (b.axis >= 0 && b.axis < SDL_GAMEPAD_AXIS_COUNT && DigitalAxisEnabled(input, b.axis) &&
                 AxisPastThreshold(SDL_GetGamepadAxis(pad, b.axis), b.axisDir, kAxisThreshold)) {
                 Port_TouchControls_NotifyGamepadUsed();
                 return true;
@@ -1702,33 +2150,46 @@ extern "C" bool Port_Config_SoftSlotPressed(int slot) {
     return Port_Config_InputPressed(kMap[slot]);
 }
 
-/* Returns the left-stick reading from the first attached gamepad, in
- * the range [-1, 1] per axis, with Y inverted to match TMC's screen
- * convention (positive Y = down on screen, negative Y = up). Returns
- * false (and leaves outputs untouched) when no gamepad is attached or
- * when SDL hasn't reported any stick activity yet. */
-extern "C" bool Port_Config_GetLeftStick(float* outX, float* outY) {
-    if (sPads.empty()) {
-        return false;
+/* Keep the same owner across hotplug even when the SDL list is reordered.
+ * With co-op disabled, use the first connected pad as in single-player. */
+static SDL_Gamepad* P1Pad(void) {
+    if (P2InputEnabled()) {
+        if (GamepadState* state = FindPad(sPadRoleP1))
+            return state->pad;
     }
-    SDL_Gamepad* pad = sPads.front();
-    /* SDL axis values are int16 -32768..32767. Normalise to [-1, 1].
-     * +y on SDL = stick down = positive screen-y in TMC (top-left
-     * origin), so no sign flip is required despite intuition. */
+    for (const auto& state : sPads)
+        if (!IsP2PadId(state.id))
+            return state.pad;
+    return nullptr;
+}
+
+extern "C" u32 Port_Config_GetPlayerStick(unsigned player, float* outX, float* outY) {
+    if (player > 1 || sWindowUnfocused || sAppBackground)
+        return 0;
+    SDL_Gamepad* pad = player == 0 ? P1Pad() : P2Pad();
+    if (!pad || !SDL_GamepadConnected(pad))
+        return 0;
     const int16_t rawX = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
     const int16_t rawY = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
     if (outX)
-        *outX = (float)rawX / 32767.0f;
+        *outX = (float)rawX / (rawX < 0 ? 32768.0f : 32767.0f);
     if (outY)
-        *outY = (float)rawY / 32767.0f;
-    return true;
+        *outY = (float)rawY / (rawY < 0 ? 32768.0f : 32767.0f);
+    return SDL_GetGamepadID(pad);
+}
+
+extern "C" bool Port_Config_GetLeftStick(float* outX, float* outY) {
+    return Port_Config_GetPlayerStick(0, outX, outY) != 0;
 }
 
 extern "C" void Port_Config_CloseGamepads(void) {
-    for (SDL_Gamepad* pad : sPads) {
-        SDL_CloseGamepad(pad);
+    for (const auto& state : sPads) {
+        SDL_CloseGamepad(state.pad);
     }
     sPads.clear();
+    sPadRoleP1 = sPadRoleP2 = 0;
+    sAxisEnteredDir = 0;
+    sWindowUnfocused = sAppBackground = false;
 }
 
 /* ============================================================ */
@@ -1838,6 +2299,7 @@ extern "C" void Port_Config_ResetAllBindings(void) {
         b[d.name] = arr;
     }
     sConfigJson["bindings"] = b;
+    WarnP2KeyConflicts();
     SaveConfig();
 }
 
@@ -2164,9 +2626,7 @@ extern "C" bool Port_Config_UseNintendoMenuLayout(void) {
         return true;
     if (sMenuNintendoLayout == 2)
         return false;
-    for (SDL_Gamepad* pad : sPads) {
-        if (!pad)
-            continue;
+    if (SDL_Gamepad* pad = Port_Config_PrimaryGamepad()) {
         if (SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_EAST) == SDL_GAMEPAD_BUTTON_LABEL_A)
             return true;
         const SDL_GamepadType t = SDL_GetGamepadType(pad);
@@ -2180,7 +2640,9 @@ extern "C" bool Port_Config_UseNintendoMenuLayout(void) {
     return false;
 }
 extern "C" SDL_Gamepad* Port_Config_PrimaryGamepad(void) {
-    return sPads.empty() ? nullptr : sPads[0];
+    if (SDL_Gamepad* pad = P1Pad())
+        return pad;
+    return P2Pad(); /* keyboard P1, only P2's controller available */
 }
 extern "C" bool Port_Config_GetFullscreen(void) {
     return sFullscreen;
@@ -2218,6 +2680,8 @@ extern "C" float Port_Config_GetAnalogDeadzone(void) {
     return sAnalogDeadzone;
 }
 extern "C" void Port_Config_SetAnalogDeadzone(float v) {
+    if (!std::isfinite(v))
+        v = 0.30f;
     if (v < 0.0f)
         v = 0.0f;
     if (v > 0.95f)

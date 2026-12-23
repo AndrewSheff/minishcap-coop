@@ -333,6 +333,13 @@ void Port_Config_HandleEvent(const SDL_Event* e);
 /* Call once per polled event, before any handler: records which half each
  * stick/trigger sits in so axis presses fire only on a fresh crossing. */
 void Port_Config_TrackAxisEvent(const SDL_Event* e);
+/* Track Back/Start per device. Returns the button completing a shortcut
+ * (Start for Back+Start) or SDL_GAMEPAD_BUTTON_INVALID. */
+SDL_GamepadButton Port_Config_GamepadShortcut(const SDL_Event* e);
+/* After dispatch, keep the P2 shortcut out of the game's edge and held masks. */
+bool Port_Config_ConsumeP2Shortcut(const SDL_Event* e);
+/* No focus event is required at startup, including headless builds. */
+bool Port_Config_GameInputSuspended(void);
 /* True when an SDL event is a fresh press bound to `input` (see .cpp). */
 bool Port_Config_EventIsInputDown(const SDL_Event* e, PortInput input);
 #endif
@@ -343,11 +350,10 @@ bool Port_Config_InputEdgePressed(PortInput input);
 /* Soft-slot input poll, indexed 0..3 (X, Y, L2, R2). */
 bool Port_Config_SoftSlotPressed(int slot);
 
-/* Raw left-analog-stick reading from the first attached gamepad, in
- * the range [-1, 1] per axis (positive Y = downward on screen, matching
- * TMC's top-left coord system). Returns false with outputs untouched
- * when no pad is attached. Used by the 360° analog movement toggle in
- * src/code_0805EC04.c::UpdatePlayerInput. */
+/* Raw stick in [-1, 1], positive Y down. PlayerStick returns the SDL
+ * instance ID for player 0/1, or zero without a focused controller.
+ * GetLeftStick is the P1-only shortcut used by the roll macro. */
+u32 Port_Config_GetPlayerStick(unsigned player, float* outX, float* outY);
 bool Port_Config_GetLeftStick(float* outX, float* outY);
 
 /* 360° analog-movement deadzone magnitude, range [0..0.95]. Left-stick
@@ -367,6 +373,27 @@ void Port_Config_ClearInputEdges(void);
  * repro harnesses; the bit is wiped by Port_Config_ClearInputEdges() each
  * frame, so it never persists into normal play. */
 void Port_Config_TestForceEdge(PortInput input);
+
+/* Coop player 2 input (keyboard p2_bindings + its gamepad, see p2_gamepad in
+ * config.json). TestForceEdgeP2 is the TMC_TEST_INPUT "p2:" seam. */
+bool Port_Config_InputPressedP2(PortInput input);
+void Port_Config_TestForceEdgeP2(PortInput input);
+/* Manual join and restoration from a file require co-op enabled and
+ * Console-Parity off. A live P2 keeps control until the next load. */
+bool Port_Config_CoopP2JoinEnabled(void);
+/* Stored preference, independent of temporary Console-Parity restrictions. */
+bool Port_Config_GetCoopP2Join(void);
+void Port_Config_SetCoopP2Join(bool on);
+bool Port_Config_CoopSharedHearts(void);
+void Port_Config_SetCoopSharedHearts(bool on);
+enum { PORT_P2_PAD_AUTO, PORT_P2_PAD_FIRST, PORT_P2_PAD_NONE };
+/* Changing assignment is deferred to startup. Live roles stay stable even
+ * when a controller is disconnected and replaced in the meantime. */
+int Port_Config_GetP2GamepadMode(bool nextLaunch);
+void Port_Config_SetP2GamepadMode(int mode);
+const char* Port_Config_P2GamepadName(void);
+/* Label all assigned buttons and return whether any are available to P2. */
+bool Port_Config_P2BindingLabel(PortInput input, bool gamepad, char* out, size_t cap);
 
 /* Production edge-stamp used by the touch overlay: latch a button press onto
  * the per-frame edge cache so a sub-frame tap (pointer DOWN+UP in one poll

@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
+#include <limits>
 
 static void load(const char* path, const char* json) {
     FILE* f = fopen(path, "w");
@@ -16,8 +17,26 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     const char* path = argv[1];
     load(path, "{}");
+    assert(!Port_Config_GetCoopP2Join() && !Port_Config_CoopP2JoinEnabled());
+    assert(!Port_Config_CoopSharedHearts());
+    Port_Config_SetCoopP2Join(true);
+    Port_Config_Load(path);
+    assert(Port_Config_GetCoopP2Join() && Port_Config_CoopP2JoinEnabled());
+    Port_Config_SetConsoleParity(true);
+    assert(Port_Config_GetCoopP2Join() && !Port_Config_CoopP2JoinEnabled());
+    Port_Config_SetConsoleParity(false);
+    assert(Port_Config_CoopP2JoinEnabled());
+    load(path, "{}");
+    assert(!Port_Config_GetCoopP2Join());
     assert(!Port_Config_GetHdDialogue());
     assert(Port_Config_GetMenuArtBackground());
+    assert(Port_Config_GetAnalogDeadzone() == 0.30f);
+    load(path, R"({"analog_deadzone":-2})");
+    assert(Port_Config_GetAnalogDeadzone() == 0.0f);
+    load(path, R"({"analog_deadzone":4})");
+    assert(Port_Config_GetAnalogDeadzone() == 0.95f);
+    Port_Config_SetAnalogDeadzone(std::numeric_limits<float>::quiet_NaN());
+    assert(Port_Config_GetAnalogDeadzone() == 0.30f);
     load(path, R"({"hd_dialogue":true,"menu_art_background":true,"console_parity":true})");
     assert(!Port_Config_GetHdDialogue());
     assert(!Port_Config_GetMenuArtBackground());
