@@ -14,6 +14,9 @@
 #include "room.h"
 #include "physics.h"
 #include "player.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 typedef struct {
     /*0x00*/ Entity base;
@@ -1235,8 +1238,17 @@ void sub_080409B0(VaatiTransfiguredEntity* this) {
             InitScreenShake(12, 1);
             SoundReq(SFX_BOSS_HIT);
         }
-        if ((super->contactFlags == (CONTACT_NOW | 0xa)) && (gPlayerState.chargeState.action == 5)) {
-            super->health = 0xc0;
+        if (super->contactFlags == (CONTACT_NOW | 0xa)) {
+#ifdef PC_PORT
+            /* The sword's owner can be different from Vaati's target. */
+            int prev = Port_Coop_PushPlayer(Port_Coop_IsPlayer2Entity(super->contactedEntity));
+#endif
+            if (gPlayerState.chargeState.action == 5) {
+                super->health = 0xc0;
+            }
+#ifdef PC_PORT
+            Port_Coop_PopPlayer(prev);
+#endif
         }
     }
 }

@@ -12,6 +12,9 @@
 #include "player.h"
 #include "room.h"
 #include "asm.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 void GyorgFemaleEye_OnTick(GyorgFemaleEyeEntity*);
 void GyorgFemaleEye_OnCollision(GyorgFemaleEyeEntity*);
@@ -91,12 +94,21 @@ void GyorgFemaleEye_OnCollision(GyorgFemaleEyeEntity* this) {
                 ((super->contactFlags & 0x7F) >= 8 && (super->contactFlags & 0x7F) <= 13) ||
                 ((super->contactFlags & 0x7F) >= 16 && (super->contactFlags & 0x7F) <= 18) ||
                 ((super->contactFlags & 0x7F) >= 24 && (super->contactFlags & 0x7F) <= 26)) {
+#ifdef PC_PORT
+                    /* The eye itself runs in P1's context. Save the attack
+                     * owner now, before the item slot can be reused. */
+                    int token = Port_Coop_BeginCollision(super, super->contactedEntity);
+                    ((GyorgHeap*)parent->base.myHeap)->reflectPlayer = Port_Coop_CurrentPlayer();
+#endif
                     (*(((GyorgHeap**)&parent->base.myHeap)))->unk_18[super->type] = super->contactedEntity;
                     (*(((GyorgHeap**)&parent->base.myHeap)))->reflectFxPos.HALF.x =
                         (gPlayerEntity.base.x.HALF.HI + super->x.HALF.HI) / 2;
                     (*(((GyorgHeap**)&parent->base.myHeap)))->reflectFxPos.HALF.y =
                         (gPlayerEntity.base.y.HALF.HI + super->y.HALF.HI) / 2;
                     (*(((GyorgHeap**)&parent->base.myHeap)))->unk_3c = (super->knockbackDirection ^= 0x10);
+#ifdef PC_PORT
+                    Port_Coop_EndCollision(token);
+#endif
             } else {
                     ((GyorgHeap*)parent->base.myHeap)->unk_3c = 0xFF;
             }

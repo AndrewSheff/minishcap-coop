@@ -19,6 +19,9 @@
 #include "projectile.h"
 #include "vram.h"
 #include "color.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 #define IS_FROZEN(this) ((this)->bossPhase & 1)
 
@@ -1109,6 +1112,12 @@ void OctorokBoss_Burning_SubAction0(OctorokBossEntity* this) {
     this->angularSpeed.HWORD = 0x180;
     this->heap->unk_0 = 4;
     sub_080368D8(this);
+#ifdef PC_PORT
+    /* The burning phase ends with OnDeath calling sub_080368D8 again.
+     * Its new target may be the other player by then. */
+    if (Port_Coop_IsP2Active())
+        this->unk_80 = 0;
+#endif
     OctorokBoss_Burning_SubAction1(this);
 }
 

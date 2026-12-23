@@ -17,6 +17,9 @@
 #include "game.h"
 #include "player.h"
 #include "room.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 extern u8 gEntCount;
 extern u16 gMapDataTopSpecial[];
@@ -327,13 +330,33 @@ void sub_08046518(void) {
     }
 }
 
+#ifdef PC_PORT
+static void GyorgFemale_CheckFooting(void) {
+    u32 x = (gPlayerEntity.base.x.HALF.HI - gRoomControls.origin_x) >> 3;
+    u32 y = (gPlayerEntity.base.y.HALF.HI - gRoomControls.origin_y) >> 3;
+    if (x < 128 && y < 128 && gMapDataBottomSpecial[(y << 7) + x]) {
+        gPlayerState.field_0x14 = 1;
+    }
+}
+#endif
+
 void sub_080465C8(void) {
+#ifdef PC_PORT
+    /* The platform moves under each Link independently. */
+    GyorgFemale_CheckFooting();
+    int prev = Port_Coop_PushOtherPlayer();
+    if (prev >= 0) {
+        GyorgFemale_CheckFooting();
+        Port_Coop_PopPlayer(prev);
+    }
+#else
     s32 x, y;
     x = (gPlayerEntity.base.x.HALF.HI - gRoomControls.origin_x) >> 3;
     y = (gPlayerEntity.base.y.HALF.HI - gRoomControls.origin_y) >> 3;
     if (gMapDataBottomSpecial[(y << 7) + x]) {
         gPlayerState.field_0x14 = 1;
     }
+#endif
 }
 
 void sub_0804660C(GyorgFemaleEntity* this, u32 unk1) {
@@ -433,10 +456,22 @@ void GyorgFemale_ProcessEyeHit(GyorgFemaleEntity* this) {
         this->eyesHit = 0;
         sub_080467DC(this);
         if (REGION_IS_EU || (((GyorgHeap*)super->myHeap)->unk_3c != 0xFF)) {
-            tmp = &gPlayerEntity.base;
-            tmp->knockbackDirection = ((GyorgHeap*)super->myHeap)->unk_3c;
-            tmp->iframes = 0xF4;
-            tmp->knockbackDuration = 0xA;
+#ifdef PC_PORT
+            const int other = ((GyorgHeap*)super->myHeap)->reflectPlayer != Port_Coop_CurrentPlayer();
+            const int prev = other ? Port_Coop_PushOtherPlayer() : -1;
+            /* A partner who has left play cannot recoil. Never transfer
+             * that hit to the remaining player. */
+            if (!other || prev >= 0)
+#endif
+            {
+                tmp = &gPlayerEntity.base;
+                tmp->knockbackDirection = ((GyorgHeap*)super->myHeap)->unk_3c;
+                tmp->iframes = 0xF4;
+                tmp->knockbackDuration = 0xA;
+            }
+#ifdef PC_PORT
+            Port_Coop_PopPlayer(prev);
+#endif
             tmp = CreateFx(super, FX_REFECT3, 0);
             if (tmp) {
                 tmp->x.HALF.HI = ((GyorgHeap*)super->myHeap)->reflectFxPos.HALF.x;

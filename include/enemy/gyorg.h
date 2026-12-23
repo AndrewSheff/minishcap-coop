@@ -87,7 +87,13 @@ typedef struct {
     void* unk_18[0x8];
     Coords reflectFxPos;
     u8 unk_3c;
+#ifdef PC_PORT
+    /* Uses trailing padding. Keep the owner with the delayed recoil. */
+    u8 reflectPlayer;
+#endif
 } GyorgHeap;
+
+PORT_STATIC_ASSERT_SIZE(GyorgHeap, 0x40, 0x78, "GyorgHeap size incorrect");
 
 extern void GyorgBossObject_SpawnChildren(u32 unk0, bool32 fromBlue, u32 animationState);
 

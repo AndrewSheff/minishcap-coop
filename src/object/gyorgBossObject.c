@@ -23,6 +23,9 @@ extern int Port_Widescreen_EffectiveViewWidth(void);
 #include "scroll.h"
 #include "fade.h"
 #include "area.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 struct GyorgChildSpawns {
     s16 offsetX;
@@ -52,6 +55,44 @@ void GyorgBossObject_MalePhase3(GyorgBossObjectEntity* this);
 void GyorgBossObject_FemalePhase4(GyorgBossObjectEntity* this);
 void GyorgBossObject_FightEnd(GyorgBossObjectEntity* this);
 
+#ifdef PC_PORT
+/* A moving Gyorg can travel farther than its radius while the camera
+ * catches up. Keep a respawning rider with it until control returns. */
+static void GyorgBossObject_FollowRespawn(void) {
+    if (gPlayerEntity.base.action == PLAYER_080728AC) {
+        ResetPlayerPosition();
+        gPlayerState.field_0x14 = 1;
+    }
+}
+
+/* RespawnPlayer must ignore the normal path history while the floor moves.
+ * The controller picks one safe platform each tick, including after a join
+ * or a knock-out. Clear the override even if P2 is hidden at fight end. */
+static void GyorgBossObject_ShareRespawn(void) {
+    if (!Port_Coop_IsP2Active() || Port_Coop_CurrentPlayer() != 0)
+        return;
+    const PlayerState* leader = &gPlayerState;
+    u8 layer = gPlayerEntity.base.collisionLayer;
+    if (leader->flags & PL_GYORG_FIGHT)
+        GyorgBossObject_FollowRespawn();
+    int prev = Port_Coop_PushPlayer(1);
+    if (leader->flags & PL_GYORG_FIGHT) {
+        gPlayerState.flags |= PL_GYORG_FIGHT;
+        gPlayerState.startPosX = leader->startPosX;
+        gPlayerState.startPosY = leader->startPosY;
+        GyorgBossObject_FollowRespawn();
+        /* GyorgFemale_Setup puts P1 on the platform layer. */
+        if (layer == 2 && gPlayerEntity.base.collisionLayer != layer) {
+            gPlayerEntity.base.collisionLayer = layer;
+            UpdateSpriteForCollisionLayer(&gPlayerEntity.base);
+        }
+    } else {
+        gPlayerState.flags &= ~PL_GYORG_FIGHT;
+    }
+    Port_Coop_PopPlayer(prev);
+}
+#endif
+
 void GyorgBossObject(Entity* this) {
     static void (*const GyorgBossObject_Actions[])(GyorgBossObjectEntity*) = {
         GyorgBossObject_SetupStart,   GyorgBossObject_Setup,        GyorgBossObject_FemalePhase1,
@@ -60,6 +101,9 @@ void GyorgBossObject(Entity* this) {
         GyorgBossObject_FightEnd,
     };
     GyorgBossObject_Actions[this->action]((GyorgBossObjectEntity*)this);
+#ifdef PC_PORT
+    GyorgBossObject_ShareRespawn();
+#endif
     sub_080A1DCC((GyorgBossObjectEntity*)this);
     sub_080A1C9C((GyorgBossObjectEntity*)this);
 }

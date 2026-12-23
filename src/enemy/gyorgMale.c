@@ -13,6 +13,9 @@
 #include "physics.h"
 #include "player.h"
 #include "asm.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 // todo: wrong types
 extern void sub_080A1D70(Entity*, u32);
@@ -1043,13 +1046,66 @@ void sub_08047D88(GyorgMaleEntity* this) {
     this->unk_7c |= 1;
 }
 
+#ifdef PC_PORT
+/* Coop: the other Link can ride Gyorg too — when it stands on the boss it is
+ * carried by the boss's movement each frame (port_coop.c), and swung around
+ * the boss's centre by its turns like player 1 (CoopTurnOther). */
+static int CoopAboveMale(GyorgMaleEntity* this) {
+    /* As in sub_08047D88, the lower platform cannot take a rider who
+     * already has footing on the female. */
+    return !(super->spriteRendering.b3 == 3 && gPlayerState.field_0x14) && super->animIndex != 1 &&
+           EntityWithinDistance(super, gPlayerEntity.base.x.HALF.HI, gPlayerEntity.base.y.HALF.HI, 0x20);
+}
+static int CoopOtherOnBoard(GyorgMaleEntity* this) {
+    int onBoard = 0;
+    const int prev = Port_Coop_PushOtherPlayer();
+    if (prev >= 0) {
+        if (CoopAboveMale(this)) {
+            gPlayerState.field_0x14 = 1;
+            onBoard = gPlayerEntity.base.z.HALF.HI == 0 && PlayerCanBeMoved();
+        }
+        Port_Coop_PopPlayer(prev);
+    }
+    return onBoard;
+}
+static void CoopCarryOther(GyorgMaleEntity* this, int onBoard, u32 oldX, u32 oldY) {
+    if (onBoard)
+        Port_Coop_CarryOtherPlayer((s32)super->x.HALF.HI - (s32)oldX, (s32)super->y.HALF.HI - (s32)oldY);
+}
+static void CoopTurnOther(GyorgMaleEntity* this, s32 turn) {
+    const int prev = Port_Coop_PushOtherPlayer();
+    if (prev < 0)
+        return;
+    if (CoopAboveMale(this) && gPlayerEntity.base.z.HALF.HI == 0 && PlayerCanBeMoved()) {
+        u32 radius = sub_08047F68(this) << 8;
+        u32 dir = CalculateDirectionFromOffsets(gPlayerEntity.base.x.HALF.HI - super->x.HALF.HI,
+                                                gPlayerEntity.base.y.HALF.HI - super->y.HALF.HI);
+        s32 to = (dir - (turn / 256)) & 0xFF;
+        gPlayerEntity.base.x.WORD += (gSineTable[to] - gSineTable[dir]) * radius;
+        gPlayerEntity.base.y.WORD -= (gSineTable[to + 0x40] - gSineTable[dir + 0x40]) * radius;
+    }
+    Port_Coop_PopPlayer(prev);
+}
+#define COOP_TURN_OTHER(turn) CoopTurnOther(this, turn)
+#define COOP_RIDE_BEGIN() const int coopOnBoard = CoopOtherOnBoard(this)
+#define COOP_RIDE_END() CoopCarryOther(this, coopOnBoard, oldX, oldY)
+#else
+#define COOP_TURN_OTHER(turn)
+#define COOP_RIDE_BEGIN()
+#define COOP_RIDE_END()
+#endif
+
 void sub_08047DF0(GyorgMaleEntity* this, u32 unk1) {
     u32 oldX, oldY;
     sub_08047D88(this);
     sub_08047EA4(this, unk1);
     oldX = super->x.HALF.HI;
     oldY = super->y.HALF.HI;
-    LinearMoveAngle(super, super->speed, super->direction);
+    {
+        COOP_RIDE_BEGIN();
+        LinearMoveAngle(super, super->speed, super->direction);
+        COOP_RIDE_END();
+    }
     if (this->unk_7c & 1) {
         if (PlayerCanBeMoved()) {
             gPlayerEntity.base.x.HALF.HI += super->x.HALF.HI - oldX;
@@ -1067,7 +1123,11 @@ void sub_08047E58(GyorgMaleEntity* this) {
     u32 oldX, oldY;
     oldX = super->x.HALF.HI;
     oldY = super->y.HALF.HI;
-    LinearMoveAngle(super, super->speed, super->direction);
+    {
+        COOP_RIDE_BEGIN();
+        LinearMoveAngle(super, super->speed, super->direction);
+        COOP_RIDE_END();
+    }
     if (this->unk_7c & 1) {
         if (PlayerCanBeMoved()) {
             gPlayerEntity.base.x.HALF.HI += super->x.HALF.HI - oldX;
@@ -1083,6 +1143,7 @@ void sub_08047EA4(GyorgMaleEntity* this, u32 unk1) {
     tmp = this->unk_78 - this->unk_7a;
     if (tmp + 0x100 < 0x200u)
         return;
+    COOP_TURN_OTHER(tmp);
     if (this->unk_7c & 1) {
         tmp2 = sub_08047F68(this) << 8;
         dir = CalculateDirectionFromOffsets(gPlayerEntity.base.x.HALF.HI - super->x.HALF.HI,
@@ -1140,6 +1201,11 @@ u32 sub_08047F68(GyorgMaleEntity* this) {
 void sub_08048004(GyorgMaleEntity* this) {
     if (super->action == 0)
         return;
+#ifdef PC_PORT
+    /* Idle and turn-only actions skip the linear movement helpers.
+     * Refresh the partner's footing on those frames as well. */
+    CoopOtherOnBoard(this);
+#endif
     if (super->animIndex == 0) {
         COLLISION_OFF(super);
         if (gPlayerEntity.base.z.HALF.HI != 0)

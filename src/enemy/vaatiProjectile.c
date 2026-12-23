@@ -13,6 +13,9 @@
 #include "player.h"
 #include "physics.h"
 #include "asm.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 typedef struct {
     /*0x00*/ Entity base;
@@ -61,8 +64,30 @@ void (*const vaatiProjectileFunction0Actions[])(VaatiProjectileEntity*) = {
     VaatiProjectileFunction0Action9,
 };
 
+#ifdef PC_PORT
+/* Ordinary carriers can take P2 without ending P1's fight. Return P2 to
+ * solid ground even if P1 broke the pillar while the carrier was leaving. */
+static bool32 ReleaseMazaalPartner(VaatiProjectileEntity* this) {
+    if (super->action < 5 || super->action > 7 || Port_Coop_CurrentPlayer() != 1)
+        return FALSE;
+    Port_Coop_RescueWallMasterVictim();
+    gPlayerState.controlMode = CONTROL_ENABLED;
+    gPlayerState.flags &= ~PL_DISABLE_ITEMS;
+    COLLISION_ON(&gPlayerEntity.base);
+    gPlayerEntity.base.spriteOrientation.flipY = 0;
+    gPlayerEntity.base.spriteOffsetY = 0;
+    COLLISION_OFF(super);
+    super->contactFlags = 0;
+    super->health = 0;
+    return TRUE;
+}
+#endif
+
 void VaatiProjectile(VaatiProjectileEntity* this) {
     if (sub_0803E4A0(this)) {
+#ifdef PC_PORT
+        ReleaseMazaalPartner(this);
+#endif
         COLLISION_OFF(super);
         super->health = 0;
         super->parent = NULL;
@@ -91,6 +116,11 @@ void VaatiProjectile_OnCollision(VaatiProjectileEntity* this) {
             if (!REGION_IS_EU) {
                 SetPlayerControl(2);
                 entity = super->parent;
+#ifdef PC_PORT
+                /* The fight continues when only P2 is carried away. */
+                if (Port_Coop_CurrentPlayer() == 1)
+                    entity = NULL;
+#endif
                 if (entity != NULL) {
                     entity->flags = entity->flags & ~ENT_COLLIDE;
                 }
@@ -217,8 +247,11 @@ void VaatiProjectileFunction0Action7(VaatiProjectileEntity* this) {
     LinearMoveUpdate(super);
     sub_0803E4D8(this);
     if ((gRoomControls.origin_y + gRoomControls.height + -0x10) <= super->y.HALF.HI) {
+#ifdef PC_PORT
+        if (ReleaseMazaalPartner(this))
+            return;
+#endif
         SetInitializationPriority();
-        // TODO super screen transition is to mazaal. Is super also the projectile for Mazaals shrink ray?
         DoExitTransition(&gUnk_0813AB94);
     }
 }
