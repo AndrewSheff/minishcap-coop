@@ -674,5 +674,9 @@ extern u8 gManagerCount;
 
 extern void DeleteAllEntities(void);
 
+#ifdef PC_PORT
+extern UpdateContext gUpdateContext;
+#endif
+
 #endif // ENTITY_H
 // clang-format on

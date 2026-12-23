@@ -854,4 +854,10 @@ void SetZeldaFollowTarget(Entity* target);
 
 #define COPY_FLAG_FROM_TO(base, src, dest) (base) = ((base) & ~(dest)) | (((dest) * ((base) & (src))) / src)
 
+#ifdef PC_PORT
+void UpdatePlayerInput(void);
+extern const InteractableObject gNoInteraction;
+void ResetPlayerPosition(void);
+#endif
+
 #endif // PLAYER_H

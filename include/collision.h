@@ -81,4 +81,8 @@ u8 GetMapTileTypeToActTile(u32 tileType);
 
 extern u32 sub_0801766C(Entity*);
 
+#ifdef PC_PORT
+void sub_08017744(Entity* entity);
+#endif
+
 #endif // COLLISION_H

@@ -61,4 +61,8 @@ extern const s16 gSineTable[320];
 
 extern u32 BounceUpdate(Entity*, u32);
 
+#ifdef PC_PORT
+void UnloadOBJPalette2(Entity* entity);
+#endif
+
 #endif // PHYSICS_H

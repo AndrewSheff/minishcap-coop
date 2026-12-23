@@ -152,4 +152,8 @@ typedef struct {
 
 extern void sub_0801E104(void);
 
+#ifdef PC_PORT
+void sub_0801E24C(s32 radius, s32 offset);
+#endif
+
 #endif // COMMON_H
