@@ -21,6 +21,9 @@ typedef enum {
 } ESubtask;
 
 typedef void(Subtask)(void);
+#ifdef PC_PORT
+void Port_BackupSubtaskGraphics(void);
+#endif
 
 /** @name Subtask entrypoints */
 ///@{

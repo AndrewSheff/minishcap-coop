@@ -13,6 +13,10 @@
 #include "room.h"
 #include "sound.h"
 #include "tiles.h"
+#ifdef PC_PORT
+#include "color.h"
+#include "port_coop.h"
+#endif
 
 typedef struct {
     Entity base;
@@ -67,6 +71,21 @@ void PlayerClone_Action1(PlayerCloneEntity* this) {
     static const Hitbox PlayerCloneHitbox = { 0, -3, { 5, 3, 3, 5 }, 6, 6 };
 
     if (gPlayerState.chargeState.action == 5) {
+#ifdef PC_PORT
+        /* A cancelled charge or exhausted item pool can leave no sword. */
+        if (gPlayerState.item == NULL || gPlayerClones[super->type] != super) {
+            CloneTile(TILE_TYPE_789, this->tilePos, super->collisionLayer);
+            DeleteClones();
+            DeleteThisEntity();
+            return;
+        }
+#endif
+#ifdef PC_PORT
+        /* Clones start with the regular green player palette. Acquire a
+         * reference to the second player's tinted palette on activation. */
+        if (Port_Coop_CurrentPlayer() == 1)
+            ChangeObjPalette(super, Port_Coop_PlayerPalette(GetPlayerPalette(FALSE)));
+#endif
         super->spriteSettings.draw = 1;
         super->health = 1;
         super->action = 2;
@@ -82,6 +101,13 @@ void PlayerClone_Action1(PlayerCloneEntity* this) {
         super->child = sub_08077CF8(1, super->type + 1, 0, ((GenericEntity*)gPlayerState.item)->field_0x68.HALF.LO);
         if (super->child != NULL) {
             super->child->parent = super;
+#ifdef PC_PORT
+        } else {
+            /* The tile is already restored. Cancel only this player's set. */
+            DeleteClones();
+            DeleteThisEntity();
+            return;
+#endif
         }
         sub_0801766C(super);
         sub_0806FDA0(super);
@@ -98,6 +124,14 @@ void PlayerClone_Action1(PlayerCloneEntity* this) {
 void PlayerClone_Action2(PlayerCloneEntity* this) {
     u32 index;
 
+#ifdef PC_PORT
+    /* A sword can fail to get a mutable hitbox on its first update. */
+    if (super->child == NULL) {
+        DeleteClones();
+        DeleteThisEntity();
+        return;
+    }
+#endif
     if (super->subtimer == 1) {
         SoundReq(SFX_PLY_VO2);
         super->subtimer--;
@@ -169,13 +203,22 @@ void sub_08084B1C(PlayerCloneEntity* this) {
     super->collisionFlags = gPlayerEntity.base.collisionFlags;
     super->hurtType = gPlayerEntity.base.hurtType;
     CopyPosition(super, super->child);
+#ifdef PC_PORT
+    if (gPlayerState.attack_status != 0 && gPlayerState.item != NULL) {
+#else
     if (gPlayerState.attack_status != 0) {
+#endif
         super->child->damage = gPlayerState.item->damage;
         super->child->frameIndex = gPlayerState.item->frameIndex;
         super->child->spriteSettings.flipX = gPlayerState.item->spriteSettings.flipX;
         super->child->spriteRendering.b3 = gPlayerState.item->spriteRendering.b3;
         super->child->spritePriority.b0 = gPlayerState.item->spritePriority.b0;
+#ifdef PC_PORT
+        /* PlayerItemSword_Init runs after creation. */
+        if (super->child->spriteSettings.flipX && super->child->hitbox != NULL) {
+#else
         if (super->child->spriteSettings.flipX) {
+#endif
             super->child->hitbox->offset_x = -super->child->hitbox->offset_x;
         }
     }

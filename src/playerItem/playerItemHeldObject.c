@@ -123,8 +123,16 @@ void PlayerItemHeldObject_SubAction2(PlayerItemHeldObjectEntity* this) {
             super->direction = super->knockbackDirection;
             super->knockbackDuration = 0;
         }
+#ifdef PC_PORT
+        /* A forced drop has speed but direction 0xff. It still needs
+         * gravity. Only probe a tile if both offsets are in the table. */
+        const unsigned offset = super->direction >> 2;
+        if (offset + 1 < ARRAY_COUNT(gUnk_081320C4) &&
+            GetActTileRelativeToEntity(super, gUnk_081320C4[offset], gUnk_081320C4[offset + 1]) == ACT_TILE_116) {
+#else
         if (GetActTileRelativeToEntity(super, gUnk_081320C4[super->direction >> 2],
                                        gUnk_081320C4[(super->direction >> 2) + 1]) == ACT_TILE_116) {
+#endif
             LinearMoveUpdate(super);
         } else {
             data = GetCollisionDataAtEntity(super);

@@ -26,6 +26,9 @@
 #include "ui.h"
 #include "affine.h"
 #include "fade.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 extern u32 sub_08000E44(u32);
 extern void sub_080A3B74(void);
@@ -36,7 +39,6 @@ extern void RemoveKinstoneFromBag(u32);
 extern WStruct* sub_0805F2C8(void);
 extern void sub_0805F300(WStruct*);
 extern u32 sub_0805F76C(uintptr_t, WStruct*);
-extern const InteractableObject gNoInteraction;
 
 typedef struct {
     void* sourceAddress;
@@ -668,6 +670,11 @@ void KinstoneMenu_080A4468(void) {
     /* Validate currentIndex before indexing candidates[] — the kinstone-bag
      * get path can fire this without a live fuser and currentObject would
      * otherwise be a stale/NULL pointer (#16). */
+#ifdef PC_PORT
+    if (Port_Coop_MenuOwnedByP2()) {
+        Port_Coop_FinishP2Fusion(gFuseInfo.entity);
+    } else
+#endif
     if (gPossibleInteraction.currentIndex < ARRAY_COUNT(gPossibleInteraction.candidates)) {
         gPossibleInteraction.candidates[gPossibleInteraction.currentIndex].kinstoneId = KINSTONE_NONE;
         gPossibleInteraction.currentObject = &gPossibleInteraction.candidates[gPossibleInteraction.currentIndex];

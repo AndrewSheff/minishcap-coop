@@ -75,6 +75,18 @@ static const struct_080B3E40 gUnk_080B3E40[] = {
 static const Hitbox gUnk_080B3E70 = { 0, 0, { 4, 0, 0, 0 }, 6, 4 };
 static const Hitbox gUnk_080B3E78 = { 0, 0, { 0, 0, 0, 4 }, 4, 6 };
 
+#ifdef PC_PORT
+/* A fired arrow keeps the orientation used by PlayerItemBow_Init, even
+ * when its movement direction reverses. Resolve the static data again
+ * after a restart without spawning an arrow or replaying its effects. */
+Hitbox* Port_ArrowHitbox(u8 animationState) {
+    unsigned index = animationState >> 1;
+    if (index >= sizeof(gUnk_080B3E40) / sizeof(gUnk_080B3E40[0]))
+        return NULL;
+    return (Hitbox*)gUnk_080B3E40[index].hitbox;
+}
+#endif
+
 void PlayerItemBow_Init(PlayerItemBowEntity* this) {
     Entity* object;
     const struct_080B3E40* ptr;
@@ -120,7 +132,7 @@ void PlayerItemBow_Init(PlayerItemBowEntity* this) {
         super->frameIndex = 0xff;
         super->spriteSettings.flipX = gUnk_080B3E40[super->animationState >> 1].spriteSettings;
         gPlayerState.item = super;
-        LoadSwapGFX(super, 1, 3);
+        LoadSwapGFX(super, 1, PLAYER_ITEM_GFX_SLOT);
         sub_08079BD8(super);
         if (this->unk_68 == 0xa) {
             this->unk_78 = 60;

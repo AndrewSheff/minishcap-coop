@@ -19,7 +19,7 @@ def main():
         tmp = Path(directory)
         # Retain the real initializer and its real struct, avoiding unrelated UI engine dependencies.
         (tmp / 'ui_initializer.inc').write_text(source[struct_start:struct_end] +
-            '\nUIElementDefinition gUIElementDefinitions[11];\n' + source[init_start:init_end])
+            '\nUIElementDefinition gUIElementDefinitions[UI_ELEMENT_P2_ITEM_B + 1];\n' + source[init_start:init_end])
         command = shlex.split(os.environ.get('CC', 'cc')) + [
             '-std=gnu11', '-DPC_PORT', '-DMULTI_REGION', '-I.', '-Iinclude', '-Iport',
             '-I' + str(tmp), '-ffunction-sections', '-fdata-sections',

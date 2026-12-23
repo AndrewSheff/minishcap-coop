@@ -1,3 +1,6 @@
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 #include "ui.h"
 #include "area.h"
 #include "common.h"
@@ -85,7 +88,7 @@ void UpdateUIElements(void) {
         element = &gHUD.elements[index];
         if (element->used != 0) {
 #ifdef PC_PORT
-            if (element->type > UI_ELEMENT_TEXT_B) {
+            if (element->type > UI_ELEMENT_P2_ITEM_B) {
                 element->used = 0;
                 continue;
             }
@@ -105,7 +108,7 @@ void DrawUIElements(void) {
         element = &gHUD.elements[index];
         if (element->used == 1 && element->unk_0_1 == 1) {
 #ifdef PC_PORT
-            if (element->type > UI_ELEMENT_TEXT_B) {
+            if (element->type > UI_ELEMENT_P2_ITEM_B) {
                 continue;
             }
 #endif
@@ -133,6 +136,22 @@ void sub_0801C25C(void) {
                 element->unk_0_2 = 2;
                 DmaCopy32(3, element->firstTile, element->unk_1a * 0x20 + 0x6010000, (element->numTiles << 3) * 4);
             }
+#ifdef PC_PORT
+            /* P2's A/B tiles can move with the player graphics slot. Upload
+             * the two digits after the icon, at its current destination. */
+            if (element->type == UI_ELEMENT_P2_ITEM_A || element->type == UI_ELEMENT_P2_ITEM_B) {
+                switch (element->unk_8) {
+                    case ITEM_BOMBS:
+                    case ITEM_REMOTE_BOMBS:
+                        sub_0801C2F0(element->unk_1a, gSave.stats.bombCount);
+                        break;
+                    case ITEM_BOW:
+                    case ITEM_LIGHT_ARROW:
+                        sub_0801C2F0(element->unk_1a, gSave.stats.arrowCount);
+                        break;
+                }
+            }
+#endif
         }
     }
     if (gHUD.unk_13 < 0) {
@@ -169,9 +188,77 @@ void sub_0801C2F0(u32 dest, u32 param_2) {
     DmaCopy32(3, gUnk_085C4620 + (onesDigit + 10) * 0x8, dest + 0x20, 0x8 * 4);
 }
 
+#ifdef PC_PORT
+/* Coop player 2's own hearts (separate hearts, port_coop.c): the game's
+ * heart tiles on the HUD layer, top row next to player 1's (columns 12-21,
+ * a second row past 10 hearts), its A/B buttons below them. */
+#define P2_HEARTS_COL 12
+static void DrawHeartsP2(void) {
+    s32 hp = 0, quarters, max, full, i;
+    u8 changed = 0;
+    u16* rows[2] = { &gBG0Buffer[0x20 + P2_HEARTS_COL], &gBG0Buffer[0x40 + P2_HEARTS_COL] };
+    static u8 sOwned; /* these cells hold player 2's hearts (never touched otherwise) */
+    const int shown =
+        Port_Coop_HudVisible() && Port_Coop_P2Health(&hp) && (gHUD.hideFlags & HUD_HIDE_HEARTS) == 0;
+
+    if (!shown && !sOwned)
+        return;
+    sOwned = (u8)shown;
+
+    max = gSave.stats.maxHealth / 2; /* quarter hearts, as DrawHearts */
+    quarters = hp == 1 ? 1 : hp / 2; /* keep the last quarter visible, as DrawHearts does */
+    if (quarters > max)
+        quarters = max;
+    {
+        /* Fill one quarter every other frame with the heart sound, drain one
+         * a frame — DrawHearts' own pace for player 1. */
+        static s32 sShown = -1;
+        static u8 sTick;
+        if (sShown < 0 || !shown) {
+            sShown = quarters;
+        } else if (sShown < quarters) {
+            if ((sTick++ & 1) == 0) {
+                if ((sTick & 7) == 1)
+                    SoundReq(SFX_HEART_GET);
+                sShown++;
+            }
+        } else if (sShown > quarters) {
+            sShown--;
+            sTick = 0;
+        } else {
+            sTick = 0;
+        }
+        quarters = sShown;
+    }
+    full = quarters / 4;
+    /* Written every frame (compared first): other code clears the HUD layer
+     * (room loads, hidden HUD), and this redraws on the next frame. */
+    for (i = 0; i < 20; i++) {
+        u16 tile = 0;
+        if (shown && i < max / 4) {
+            if (i < full)
+                tile = gUnk_080C8F2C[9]; /* full heart, as DrawHearts' table */
+            else if (i == full && (quarters & 3) != 0)
+                tile = ((quarters & 3) + 0x11) | 0xf000; /* part heart */
+            else
+                tile = gUnk_080C8F2C[10]; /* empty heart */
+        }
+        if (rows[i / 10][i % 10] != tile) {
+            rows[i / 10][i % 10] = tile;
+            changed = 1;
+        }
+    }
+    if (changed)
+        gScreen.bg0.updated = 1;
+}
+#endif
+
 void DrawUI(void) {
     gHUD.unk_0 &= ~gHUD.hideFlags;
     DrawHearts();
+#ifdef PC_PORT
+    DrawHeartsP2();
+#endif
     DrawChargeBar();
     DrawRupees();
     DrawKeys();
@@ -226,6 +313,12 @@ void InitUI(bool32 keepHealthAndRupees) {
     CreateUIElement(UI_ELEMENT_BUTTON_A, 0);
     CreateUIElement(UI_ELEMENT_EZLONAGSTART, 0);
     CreateUIElement(UI_ELEMENT_HEART, 0);
+#ifdef PC_PORT
+    CreateUIElement(UI_ELEMENT_P2_ITEM_A, 0);
+    CreateUIElement(UI_ELEMENT_P2_ITEM_B, 0);
+    CreateUIElement(UI_ELEMENT_P2_BUTTON_B, 0);
+    CreateUIElement(UI_ELEMENT_P2_BUTTON_A, 0);
+#endif
 }
 
 void RefreshUI(void) {
@@ -944,7 +1037,83 @@ void EzloNagUIElement_Action2(UIElement* element) {
  * PC_PORT: UI element definitions use native function pointers,
  * initialized at runtime to avoid being clobbered by MemClear.
  */
-UIElementDefinition gUIElementDefinitions[11];
+UIElementDefinition gUIElementDefinitions[15];
+
+/* Coop player 2's A/B, under its hearts (top middle): the game's own button
+ * and item-icon sprites (names nowhere — the pause menu shows those from the
+ * ROM). Item tiles go to the second half of player 2's VRAM slot
+ * (Port_Coop_HudTileBase), so they never collide with player 1's HUD. */
+#define P2_HUD_BUTTON_B_X 0x68 /* under player 2's hearts (DrawHeartsP2) */
+#define P2_HUD_BUTTON_A_X 0x80
+#define P2_HUD_BUTTON_Y 0x2a
+
+
+static int P2HudShown(u32 buttonType) {
+    return Port_Coop_HudVisible() && !((gHUD.hideFlags >> buttonType) & 1) && (gMessage.state & MESSAGE_ACTIVE) == 0;
+}
+
+static void P2ButtonUIElement(UIElement* element) {
+    const u32 isB = element->type == UI_ELEMENT_P2_BUTTON_B;
+    element->unk_0_1 = 0;
+    if (!P2HudShown(isB ? UI_ELEMENT_BUTTON_B : UI_ELEMENT_BUTTON_A))
+        return;
+    element->x = isB ? P2_HUD_BUTTON_B_X : P2_HUD_BUTTON_A_X;
+    element->y = P2_HUD_BUTTON_Y;
+    element->unk_0_1 = 1;
+    sub_0801CAFC(element, isB ? UI_ELEMENT_BUTTON_B : UI_ELEMENT_BUTTON_A); /* same frames as player 1's */
+}
+
+static void P2ItemUIElement(UIElement* element) {
+    const u32 slot = element->type == UI_ELEMENT_P2_ITEM_B;
+    u32 itemId, count, max;
+    s32 base;
+    UIElement* button;
+
+    element->unk_0_1 = 0;
+    if (!P2HudShown(slot ? UI_ELEMENT_BUTTON_B : UI_ELEMENT_BUTTON_A))
+        return;
+    base = Port_Coop_HudTileBase();
+    if (base < 0)
+        return;
+    base += slot ? 8 : 0;
+    if (element->unk_1a != base) {
+        element->unk_1a = base; /* player 2's slot moved: upload again */
+        element->unk_0_2 = element->numTiles != 0;
+    }
+    itemId = Port_CoopItems_Equipped(slot);
+    if (ItemIsBottle(itemId))
+        itemId = gSave.stats.bottles[itemId - ITEM_BOTTLE1];
+    if (itemId == 0 || itemId >= 128)
+        return;
+    if (element->unk_8 != itemId) {
+        element->unk_8 = itemId;
+        sub_0801CAB8(element, gSpriteAnimations_322[itemId]);
+    }
+    switch (itemId) {
+        case ITEM_BOMBS:
+        case ITEM_REMOTE_BOMBS:
+            count = gSave.stats.bombCount;
+            max = gBombBagSizes[gSave.stats.bombBagType];
+            break;
+        case ITEM_BOW:
+        case ITEM_LIGHT_ARROW:
+            count = gSave.stats.arrowCount;
+            max = gQuiverSizes[gSave.stats.quiverType];
+            break;
+        default:
+            count = 0;
+            max = 1;
+            break;
+    }
+    element->unk_18 = max <= count ? 4 : 3; /* full ammo tint, as player 1's */
+    button = FindUIElement(slot ? UI_ELEMENT_P2_BUTTON_B : UI_ELEMENT_P2_BUTTON_A);
+    if (button != NULL && button->unk_0_1) {
+        element->x = button->x;
+        element->y = button->y;
+        element->unk_0_1 = 1;
+        sub_0801CAD0(element);
+    }
+}
 
 void Port_InitUIElementDefinitions(void) {
     const u16 itemSpriteIndex = Port_LogicalSpriteIndex(322);
@@ -971,6 +1140,11 @@ void Port_InitUIElementDefinitions(void) {
     gUIElementDefinitions[9] = (UIElementDefinition){ 0x0000, 0x0000, 0x011A, itemSpriteIndex, TextUIElement, 0, 12, 0, 0 };
     /* [10] UI_ELEMENT_TEXT_B */
     gUIElementDefinitions[10] = (UIElementDefinition){ 0x0000, 0x0000, 0x0126, itemSpriteIndex, TextUIElement, 1, 12, 0, 0 };
+    /* [11..14] coop player 2's buttons and items (tile base set at runtime) */
+    gUIElementDefinitions[11] = (UIElementDefinition){ 0x0000, 0x0000, 0x0100, buttonSpriteIndex, P2ButtonUIElement, 0, 14, 1, 0 };
+    gUIElementDefinitions[12] = (UIElementDefinition){ 0x0000, 0x0000, 0x0100, buttonSpriteIndex, P2ButtonUIElement, 1, 14, 1, 0 };
+    gUIElementDefinitions[13] = (UIElementDefinition){ 0x0000, 0x0000, 0x0000, itemSpriteIndex, P2ItemUIElement, 0, 8, 0, 0 };
+    gUIElementDefinitions[14] = (UIElementDefinition){ 0x0000, 0x0000, 0x0000, itemSpriteIndex, P2ItemUIElement, 1, 8, 0, 0 };
 }
 
 void (*const ButtonUIElement_Actions[])(UIElement*) = {

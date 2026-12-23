@@ -60,9 +60,15 @@ void PlayerItemSword_Init(PlayerItemSwordEntity* this) {
         DeleteThisEntity();
     }
     if (AllocMutableHitbox(super) == NULL) {
+#ifdef PC_PORT
+        if (super->type != 0 && super->parent != NULL && super->parent->child == super) {
+            super->parent->child = NULL;
+            DeleteClones();
+        }
+#endif
         DeleteThisEntity();
     }
-    LoadSwapGFX(super, 1, 3);
+    LoadSwapGFX(super, 1, PLAYER_ITEM_GFX_SLOT);
     super->collisionFlags = (gPlayerEntity.base.collisionFlags + 1) | 0x20;
     super->collisionMask = gPlayerEntity.base.collisionMask;
     super->updatePriority = 6;
@@ -219,7 +225,11 @@ void PlayerItemSword_Action1(PlayerItemSwordEntity* this) {
         sub_080A78B8(this, &gPlayerEntity.base);
         sub_080A7A84(this);
     } else {
+#ifdef PC_PORT
+        if (gPlayerState.attack_status != 0 && gPlayerState.item != NULL && gPlayerState.item->hurtType != 0) {
+#else
         if (!((gPlayerState.attack_status == 0) || (gPlayerState.item->hurtType == 0))) {
+#endif
             super->flags |= ENT_COLLIDE;
             super->hurtType = gPlayerState.item->hurtType;
             sub_080A7A54(this);

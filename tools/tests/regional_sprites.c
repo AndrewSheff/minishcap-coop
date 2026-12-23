@@ -14,6 +14,8 @@ bool32 EnemyInit(Enemy*);
 #define UI_STUB(name) void name(UIElement* element) { (void)element; }
 UI_STUB(ButtonUIElement)
 UI_STUB(ItemUIElement)
+UI_STUB(P2ButtonUIElement)
+UI_STUB(P2ItemUIElement)
 UI_STUB(TextUIElement)
 UI_STUB(HeartUIElement)
 UI_STUB(EzloNagUIElement)
@@ -70,8 +72,8 @@ int main(void) {
         check(Port_LogicalSpriteIndex(287), 287, "last index before EU omission");
         check(Port_LogicalSpriteIndex(288), r == 1 ? 0xffff : 288, "omitted EU sprite");
         Port_InitUIElementDefinitions();
-        for (unsigned i = 0; i < 11; i++)
-            check(gUIElementDefinitions[i].spriteIndex, (i < 3 ? 505 : 322) - (r == 1), "HUD");
+        for (unsigned i = 0; i < sizeof(gUIElementDefinitions) / sizeof(*gUIElementDefinitions); i++)
+            check(gUIElementDefinitions[i].spriteIndex, (i < 3 || i == 11 || i == 12 ? 505 : 322) - (r == 1), "HUD");
         for (unsigned i = 0; i < sizeof(projectileIds) / sizeof(*projectileIds); i++) {
             Entity e = { 0 };
             e.id = projectileIds[i];

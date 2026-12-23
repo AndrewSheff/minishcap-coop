@@ -4,6 +4,9 @@
  *
  * @brief Manages the light in dark rooms.
  */
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 #include "manager/lightManager.h"
 #include "area.h"
 #include "common.h"
@@ -94,9 +97,21 @@ void LightManager_Main(LightManager* this) {
         }
 
         super->timer = uVar3;
+#ifdef PC_PORT
+        {
+            /* Coop: both lanterns lit — the one light circle (WIN0) widens to
+             * cover both Links (port_coop.c). */
+            s32 lx = gPlayerEntity.base.x.HALF.HI - gRoomControls.scroll_x;
+            s32 ly = gPlayerEntity.base.y.HALF.HI - gRoomControls.scroll_y - 9 + gPlayerEntity.base.z.HALF.HI;
+            s32 lr = uVar3 + this->unk20;
+            Port_Coop_LightCircle(&lx, &ly, &lr);
+            sub_0801E160(lx, ly, lr);
+        }
+#else
         sub_0801E160(gPlayerEntity.base.x.HALF.HI - gRoomControls.scroll_x,
                      gPlayerEntity.base.y.HALF.HI - gRoomControls.scroll_y - 9 + gPlayerEntity.base.z.HALF.HI,
                      uVar3 + this->unk20);
+#endif
     }
 }
 

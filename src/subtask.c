@@ -1,3 +1,6 @@
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 #include "subtask.h"
 #include "common.h"
 #include "fileselect.h"
@@ -163,6 +166,12 @@ void ResetUI(void) {
 }
 
 void MenuFadeIn(u32 param_1, u32 param_2) {
+#ifdef PC_PORT
+    {
+        /* Coop: the kinstone menu of a fusion player 2 started (port_coop.c). */
+        Port_Coop_OnMenuFadeIn(param_1);
+    }
+#endif
     if (gUI.nextToLoad == 0) {
         MemClear(&gUI, sizeof(gUI));
         gUI.lastState = param_1;
@@ -225,6 +234,25 @@ void GameMain_Subtask(void) {
     gUnk_0812901C[gUI.nextToLoad]();
 }
 
+#ifdef PC_PORT
+/* A disk snapshot can reopen the pause menu without ever entering it in
+ * this process. Preserve the current room's native resource references
+ * for Subtask_FadeOut without touching the entity lists. */
+void Port_BackupSubtaskGraphics(void) {
+    MemCopy(&gScreen, &gUnk_03001020, sizeof(Screen));
+    MemCopy(gPaletteBuffer, gPaletteBufferBackup, 0x400);
+    MemCopy(&gGFXSlots, &gUI.gfxSlotList, sizeof(GfxSlotList));
+    MemCopy(gPaletteList, gUI.palettes, sizeof(gUI.palettes));
+    /* GBA 0x03000420 aliases gOAMControls.unk (the affine table); the PC
+     * globals are separate, so snapshot the live table. */
+    MemCopy(gOAMControls.unk, gUI.unk_2a8, sizeof(gUI.unk_2a8));
+    MemCopy(&gActiveScriptInfo, &gUI.activeScriptInfo, sizeof(ActiveScriptInfo));
+    gUI.currentRoomProperties = gCurrentRoomProperties;
+    gUI.mapBottomBgSettings = gMapBottom.bgSettings;
+    gUI.mapTopBgSettings = gMapTop.bgSettings;
+}
+#endif
+
 void Subtask_FadeIn(void) {
 #ifdef PC_PORT
     {
@@ -233,25 +261,26 @@ void Subtask_FadeIn(void) {
     }
 #endif
     if (!gFadeControl.active) {
+#ifdef PC_PORT
+        Port_BackupSubtaskGraphics();
+        MemCopy(&gRoomControls, &gUI.roomControls, sizeof(RoomControls));
+#else
         MemCopy(&gScreen, &gUnk_03001020, sizeof(Screen));
         MemCopy(gPaletteBuffer, gPaletteBufferBackup, 0x400);
         MemCopy(&gGFXSlots, &gUI.gfxSlotList, sizeof(GfxSlotList));
         MemCopy(gPaletteList, gUI.palettes, sizeof(gUI.palettes));
         MemCopy(&gRoomControls, &gUI.roomControls, sizeof(RoomControls));
-#ifdef PC_PORT
-        /* GBA 0x03000420 aliases gOAMControls.unk (the affine table); the PC
-         * globals are separate, so snapshot the live table. */
-        MemCopy(gOAMControls.unk, gUI.unk_2a8, sizeof(gUI.unk_2a8));
-#else
         MemCopy(gUnk_03000420, gUI.unk_2a8, sizeof(gUI.unk_2a8));
-#endif
         MemCopy(&gActiveScriptInfo, &gUI.activeScriptInfo, sizeof(ActiveScriptInfo));
+#endif
         sub_0805E958();
         gUI.unk_d = gRoomTransition.field2f;
         gUI.controlMode = gPlayerState.controlMode;
+#ifndef PC_PORT
         gUI.currentRoomProperties = gCurrentRoomProperties;
         gUI.mapBottomBgSettings = gMapBottom.bgSettings;
         gUI.mapTopBgSettings = gMapTop.bgSettings;
+#endif
         gUI.nextToLoad = 1; // Subtask_Init
     }
 }

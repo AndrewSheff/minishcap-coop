@@ -4,6 +4,9 @@
  *
  * @brief Player entity
  */
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 #include "player.h"
 #ifdef PC_PORT
 #include "port_debug_verbose.h"
@@ -65,6 +68,16 @@
 #define kPushSpeed Q_8_8(0.5)
 
 #define kFallDamage 2
+
+#ifdef PC_PORT
+/* Coop: player 1 keeps the fixed VRAM slot 2; player 2 takes a free slot so
+ * the two Links don't overwrite each other's animation tiles (port_coop.c). */
+#define PLAYER_GFX_SLOT(player) Port_Coop_PlayerGfxSlot(player)
+#define PLAYER_GFX_COUNT(player) Port_Coop_PlayerGfxCount(player)
+#else
+#define PLAYER_GFX_SLOT(player) 2
+#define PLAYER_GFX_COUNT(player) 1
+#endif
 
 typedef void(PlayerEntityAction)(PlayerEntity*);
 
@@ -328,6 +341,12 @@ bool32 CheckInitPauseMenu(void) {
         case PL_STATE_STAIRS:
             return FALSE;
     }
+#ifdef PC_PORT
+    {
+        /* Coop: player 2's Start opens the menu in player 2 mode (port_coop_items.c). */
+        Port_CoopItems_OnPauseMenuOpen();
+    }
+#endif
     InitPauseMenu();
     return TRUE;
 }
@@ -408,7 +427,7 @@ static void PlayerInit(PlayerEntity* this) {
         gPlayerState.animation = ANIM_DEFAULT;
     }
     sub_0806FDA0(super);
-    LoadSwapGFX(super, 1, 2);
+    LoadSwapGFX(super, PLAYER_GFX_COUNT(super), PLAYER_GFX_SLOT(super));
     InitAnimationForceUpdate(super, 2);
     if (super->collisionLayer == 0) {
         ResolveCollisionLayer(super);
@@ -1686,6 +1705,9 @@ static void sub_08071D04(PlayerEntity* this) {
 
     if (deltaHealth != 0) {
         ModHealth(deltaHealth);
+#ifdef PC_PORT
+        Port_Coop_OnFairyRevive();
+#endif
         super->subAction = 3;
         gPlayerState.killed = 0;
         super->direction = DIR_NONE;
@@ -3284,7 +3306,7 @@ static void sub_08073C80(PlayerEntity* this) {
     super->subtimer = 2;
     super->knockbackDuration = 0;
     super->subAction = 1;
-    LoadSwapGFX(super, 1, 2);
+    LoadSwapGFX(super, PLAYER_GFX_COUNT(super), PLAYER_GFX_SLOT(super));
     gRoomControls.camera_target = super;
     sub_080809D4();
     if (gRoomTransition.player_status.spawn_type == PL_SPAWN_9) {
@@ -3645,8 +3667,16 @@ void SurfaceAction_CloneTile(PlayerEntity* this) {
                 n = 3;
                 break;
             default:
+#ifdef PC_PORT
+                /* A released sword shortcut can expose a non-sword B
+                 * item before the charge ends. Discard this player's
+                 * pending tiles instead of using an undefined count. */
+                DeleteClones();
+                return;
+#else
                 //! @bug: n is not initialized
                 break;
+#endif
         }
         for (i = 0; i < n; ++i) {
             if (gPlayerClones[i] == 0)

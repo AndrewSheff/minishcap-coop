@@ -4,6 +4,9 @@
 #include "sound.h"
 #include "ui.h"
 #include "room.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 u32 sub_08077F64(ItemBehavior* arg0, u32 index);
 u32 sub_080789A8(void);
@@ -92,6 +95,12 @@ void ItemPickupCheck(ItemBehavior* this, u32 index) {
 
         switch (sub_080789A8()) {
             case 2:
+#ifdef PC_PORT
+                if (Port_Coop_ObjectInUse(gCarriedEntity.unk_8)) {
+                    PlayerCancelHoldItem(this, index);
+                    return;
+                }
+#endif
                 if (((gCarriedEntity.unk_8)->carryFlags & 0xf) == 0) {
                     sub_08076088(this, gCarriedEntity.unk_8, index);
                     return;

@@ -19,6 +19,7 @@
 #include "ui.h"
 
 #ifdef PC_PORT
+#include "port_coop.h"
 #include "port_softslots.h"
 #include "port_roll_attack_macro.h"
 #include <stdbool.h>
@@ -349,6 +350,10 @@ void PutItemOnSlot(u32 itemId) {
         SetInventoryValue(0, 1);
     }
     if (itemId2 - 1 < 0x1f) {
+#ifdef PC_PORT
+        if (Port_CoopItems_ApplyUpgrade(itemId2))
+            return;
+#endif
         equipSlot = EQUIP_SLOT_NONE;
         if (gSave.stats.equipped[SLOT_A] == ITEM_NONE) {
             equipSlot = EQUIP_SLOT_A;

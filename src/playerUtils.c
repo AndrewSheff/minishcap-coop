@@ -1,3 +1,6 @@
+#ifdef PC_PORT
+#include "port_player_storage.h"
+#endif
 #include "area.h"
 #include "asm.h"
 #include "beanstalkSubtask.h"
@@ -28,6 +31,7 @@
 
 #ifdef PC_PORT
 #include "port_asset_loader.h"
+#include "port_coop.h"
 #include "port_gba_mem.h"
 #include "port_rom.h"
 #include "port_softslots.h"
@@ -416,6 +420,10 @@ ItemBehavior* CreateItem2(Item itemId) {
 }
 
 ItemBehavior* CreateItem3(Item itemId) {
+#ifdef PC_PORT
+    if (itemId >= ITEM_BOTTLE1 && itemId <= ITEM_BOTTLE4 && Port_Coop_BottleInUse(itemId))
+        return NULL;
+#endif
     if (gPlayerState.heldObject == 0) {
         if ((gPlayerState.jump_status & 0x20) == 0 &&
             gItemDefinitions[itemId].priority >= gActiveItems[ACTIVE_ITEM_0].priority) {
@@ -459,6 +467,10 @@ void ResetLantern(void) {
 
     DeleteItemBehavior(&gActiveItems[ACTIVE_ITEM_LANTERN], ACTIVE_ITEM_LANTERN);
     gPlayerState.flags &= ~PL_USE_LANTERN;
+#ifdef PC_PORT
+    if (Port_CoopItems_ResetStoredLantern())
+        return;
+#endif
     slot = IsItemEquipped(ITEM_LANTERN_ON);
     if (slot != EQUIP_SLOT_NONE) {
         ForceEquipItem(ITEM_LANTERN_OFF, slot);
@@ -582,6 +594,16 @@ Entity* sub_08077CF8(u32 id, u32 type, u32 type2, u32 unk) {
     GenericEntity* ent;
 
     ent = (GenericEntity*)CreateAuxPlayerEntity();
+#ifdef PC_PORT
+    /* Two Four Swords plus six clone swords exceed the seven aux slots.
+     * The ordinary player-item pool uses the same layout and list. */
+    if (ent == NULL && Port_Coop_IsP2Active()) {
+        ent = (GenericEntity*)GetEmptyEntity();
+    }
+    if (ent == NULL) {
+        return NULL;
+    }
+#endif
     if (ent != NULL) {
         ent->base.flags = ENT_COLLIDE;
         ent->base.kind = PLAYER_ITEM;
@@ -1292,10 +1314,23 @@ bool32 sub_080782C0(void) {
     if (entity == NULL) {
         return FALSE;
     }
+#ifdef PC_PORT
+    /* Both players can see the same candidate before the NPC or chest
+     * consumes its request. Keep the first action and its owner intact. */
+    if (Port_Coop_IsP2Active() && entity->interactType > 0) {
+        return (gPlayerState.playerInput.newInput & (INPUT_FUSE | INPUT_ACTION | INPUT_INTERACT)) != 0;
+    }
+#endif
     if (gPlayerState.heldObject != 0) {
         if (gPlayerState.heldObject != 4) {
             return FALSE;
         }
+#ifdef PC_PORT
+        if (!gPlayerEntity.carriedEntity || !gPlayerEntity.carriedEntity->child) {
+            PlayerDropHeldObject();
+            return FALSE;
+        }
+#endif
         if ((gPlayerEntity.carriedEntity)->child->kind != OBJECT ||
             (gPlayerEntity.carriedEntity)->child->id != SHOP_ITEM) {
             return FALSE;
@@ -1307,6 +1342,12 @@ bool32 sub_080782C0(void) {
         if (gSave.kinstones.amounts[0] != 0) {
             gPossibleInteraction.kinstoneId = gPossibleInteraction.currentObject->kinstoneId;
             gPossibleInteraction.currentObject->entity->interactType = INTERACTION_FUSE;
+#ifdef PC_PORT
+            {
+                /* Coop: a fusion player 2 starts gets its menu (port_coop.c). */
+                Port_Coop_OnFuse();
+            }
+#endif
             gPlayerState.queued_action = PLAYER_08070E9C;
         } else {
             CreateEzloHint(TEXT_INDEX(TEXT_EZLO, 0x65), 0); // "Hey, you don't have any Kinstone Pieces! ..."
@@ -1332,6 +1373,12 @@ bool32 sub_080782C0(void) {
         case INTERACTION_TALK_MINISH:
             entity->interactType = INTERACTION_TALK;
             gPossibleInteraction.kinstoneId = KINSTONE_NONE;
+#ifdef PC_PORT
+            {
+                /* Coop: who started it (port_coop.c). */
+                Port_Coop_OnInteract(entity);
+            }
+#endif
             return TRUE;
         case INTERACTION_LIFT_SHOP_ITEM:
             if (gRoomVars.shopItemType == 0) {
@@ -1497,6 +1544,14 @@ InteractableObject* sub_080784E4(void) {
     return gPossibleInteraction.currentObject;
 }
 
+#ifdef PC_PORT
+/* Coop: objects register as interaction candidates in one world list (player
+ * 1's storage); port_coop.c copies it to player 2's list every frame. */
+#define WORLD_INTERACTIONS gPortPossibleInteractions[0]
+#else
+#define WORLD_INTERACTIONS gPossibleInteraction
+#endif
+
 void AddInteractableWhenBigObject(Entity* ent) {
     AddInteractableObject(ent, 1, 0);
 }
@@ -1534,7 +1589,7 @@ s32 AddInteractableShopItem(Entity* ent) {
 
     iVar1 = AddInteractableObject(ent, 8, 0);
     if (iVar1 >= 0) {
-        gPossibleInteraction.candidates[iVar1].interactDirections = 0xbe;
+        WORLD_INTERACTIONS.candidates[iVar1].interactDirections = 0xbe;
     }
     return iVar1;
 }
@@ -1546,7 +1601,7 @@ s32 AddInteractableBossDoor(Entity* ent) {
     if (iVar1 >= 0) {
         // weird, this line assumes it's a north door, and is unnecessary
         // anyway because this is overwritten right after returning
-        gPossibleInteraction.candidates[iVar1].interactDirections = 0xbe;
+        WORLD_INTERACTIONS.candidates[iVar1].interactDirections = 0xbe;
     }
     return iVar1;
 }
@@ -1556,7 +1611,7 @@ s32 AddInteractableChest(Entity* ent) {
 
     iVar1 = AddInteractableObject(ent, 3, 0);
     if (iVar1 >= 0) {
-        gPossibleInteraction.candidates[iVar1].interactDirections = 0xbe;
+        WORLD_INTERACTIONS.candidates[iVar1].interactDirections = 0xbe;
     }
     return iVar1;
 }
@@ -1566,9 +1621,9 @@ void SetInteractableObjectCollision(Entity* arg0, u32 ignoreLayer, u32 interactD
 
     iVar1 = GetInteractableObjectIndex(arg0);
     if (iVar1 >= 0) {
-        gPossibleInteraction.candidates[iVar1].ignoreLayer = ignoreLayer;
-        gPossibleInteraction.candidates[iVar1].interactDirections = interactDirections;
-        gPossibleInteraction.candidates[iVar1].customHitbox = customHitbox;
+        WORLD_INTERACTIONS.candidates[iVar1].ignoreLayer = ignoreLayer;
+        WORLD_INTERACTIONS.candidates[iVar1].interactDirections = interactDirections;
+        WORLD_INTERACTIONS.candidates[iVar1].customHitbox = customHitbox;
     }
 }
 
@@ -1580,9 +1635,9 @@ s32 AddInteractableObject(Entity* entity, InteractionType type, KinstoneId kinst
         index = GetInteractableObjectIndex(0);
     }
     if (index >= 0) {
-        gPossibleInteraction.candidates[index].entity = entity;
-        gPossibleInteraction.candidates[index].type = type;
-        gPossibleInteraction.candidates[index].kinstoneId = kinstoneId;
+        WORLD_INTERACTIONS.candidates[index].entity = entity;
+        WORLD_INTERACTIONS.candidates[index].type = type;
+        WORLD_INTERACTIONS.candidates[index].kinstoneId = kinstoneId;
     }
     if (kinstoneId != KINSTONE_NONE) {
         Entity* entity = FindEntityByID(OBJECT, CAMERA_TARGET, 6);
@@ -1597,7 +1652,7 @@ s32 AddInteractableObject(Entity* entity, InteractionType type, KinstoneId kinst
 void RemoveInteractableObject(Entity* entity) {
     s32 index = GetInteractableObjectIndex(entity);
     if (index > -1) {
-        MemClear(&gPossibleInteraction.candidates[index], sizeof(InteractableObject));
+        MemClear(&WORLD_INTERACTIONS.candidates[index], sizeof(InteractableObject));
     }
 }
 
@@ -1605,30 +1660,42 @@ void RemoveInteractableObject(Entity* entity) {
 s32 GetInteractableObjectIndex(Entity* entity) {
     u32 index;
     for (index = 0; index < 0x20; index++) {
-        if (entity == gPossibleInteraction.candidates[index].entity) {
+        if (entity == WORLD_INTERACTIONS.candidates[index].entity) {
             return index;
         }
     }
     return -1;
 }
 
+#ifdef PC_PORT
+/* Coop: liftable objects (pots...) register with every player's carry list,
+ * not just the current one's, so player 2 can pick them up too. */
+#define FOR_EACH_CARRY_LIST(c) for (CarriedEntity* c = gPortCarriedEntities; c < gPortCarriedEntities + PORT_MAX_PLAYERS; c++)
+#else
+#define FOR_EACH_CARRY_LIST(c) for (CarriedEntity* c = &gCarriedEntity; c == &gCarriedEntity; c++)
+#endif
+
 void RegisterCarryEntity(Entity* this) {
-    if (gCarriedEntity.count < 0x20) {
-        gCarriedEntity.unk_c[gCarriedEntity.count] = this;
-        gCarriedEntity.count++;
+    FOR_EACH_CARRY_LIST(carried) {
+        if (carried->count < 0x20) {
+            carried->unk_c[carried->count] = this;
+            carried->count++;
+        }
     }
 }
 
 void FreeCarryEntity(Entity* this) {
-    u32 index;
-    for (index = 0; index < gCarriedEntity.count; index++) {
-        if (gCarriedEntity.unk_c[index] == this) {
-            gCarriedEntity.count--;
-            break;
+    FOR_EACH_CARRY_LIST(carried) {
+        u32 index;
+        for (index = 0; index < carried->count; index++) {
+            if (carried->unk_c[index] == this) {
+                carried->count--;
+                break;
+            }
         }
-    }
-    for (; index < gCarriedEntity.count; index++) {
-        gCarriedEntity.unk_c[index] = gCarriedEntity.unk_c[index + 1];
+        for (; index < carried->count; index++) {
+            carried->unk_c[index] = carried->unk_c[index + 1];
+        }
     }
 }
 
@@ -1785,6 +1852,19 @@ void UpdateCarriedObject(void) {
     if ((u8)(gPlayerState.heldObject - 3) < 2) {
         sub_08078D60();
     }
+#ifdef PC_PORT
+    {
+        /* Coop: called once per frame from the game loop, i.e. for player 1
+         * only; move what player 2 carries too (port_coop.c). */
+        const int prev = Port_Coop_PushOtherPlayer();
+        if (prev >= 0) {
+            if ((u8)(gPlayerState.heldObject - 3) < 2) {
+                sub_08078D60();
+            }
+            Port_Coop_PopPlayer(prev);
+        }
+    }
+#endif
 }
 
 void sub_08078CD0(PlayerEntity* this) {
@@ -1820,6 +1900,12 @@ void sub_08078D60(void) {
     Entity* player;
 
     player = &gPlayerEntity.base;
+#ifdef PC_PORT
+    if (!gPlayerEntity.carriedEntity || !gPlayerEntity.carriedEntity->child) {
+        PlayerDropHeldObject();
+        return;
+    }
+#endif
     iVar4 = ((PlayerEntity*)player)->carriedEntity->child;
     if (iVar4->action != 2)
         return;
@@ -2140,13 +2226,31 @@ void sub_080792D8(void) {
     }
 }
 
+#ifdef PC_PORT
+/* Both the input and collision tables have four cardinal entries. While
+ * swimming, direction uses 32 steps and can also indicate no movement. */
+static u32 PlayerContactDirection(void) {
+    if (!gPlayerState.swim_state)
+        return gPlayerEntity.base.animationState >> 1;
+    const u32 direction = gPlayerEntity.base.direction;
+    return direction < 32 ? DirectionToAnimationState(direction) : DIR_NONE;
+}
+#endif
+
 bool32 sub_080793E4(u32 param_1) {
+#ifdef PC_PORT
+    const u32 index = PlayerContactDirection();
+    if (index >= ARRAY_COUNT(gUnk_0811C0F8))
+        return FALSE;
+    const u32 tmp = gUnk_0811C0F8[index];
+#else
     u32 tmp;
     if (!gPlayerState.swim_state) {
         tmp = gUnk_0811C0F8[gPlayerEntity.base.animationState >> 1];
     } else {
         tmp = gUnk_0811C0F8[gPlayerEntity.base.direction >> 2];
     }
+#endif
     if (sub_08079778() && (gPlayerState.playerInput.heldInput & tmp)) {
         if (param_1 != 0) {
             if (!sub_080B1BA4(GetPlayerTilePos(), gPlayerEntity.base.collisionLayer, param_1)) {
@@ -2286,16 +2390,27 @@ void sub_08079744(Entity* this) {
 }
 
 bool32 sub_08079778(void) {
+#ifdef PC_PORT
+    const u32 index = PlayerContactDirection();
+    if (index >= ARRAY_COUNT(gUnk_0811C108))
+        return FALSE;
+    const u32 tmp = gUnk_0811C108[index];
+#else
     u32 tmp;
     if (!gPlayerState.swim_state) {
         tmp = gUnk_0811C108[gPlayerEntity.base.animationState >> 1];
     } else {
         tmp = gUnk_0811C108[gPlayerEntity.base.direction >> 2];
     }
+#endif
     return tmp == (gPlayerEntity.base.collisions & tmp);
 }
 
 u32 sub_080797C4(void) {
+#ifdef PC_PORT
+    if ((gPlayerEntity.base.direction >> 3) >= ARRAY_COUNT(gUnk_0811C110))
+        return FALSE;
+#endif
     u32 tmp = gUnk_0811C110[gPlayerEntity.base.direction >> 3];
     return tmp == (gPlayerEntity.base.collisions & tmp);
 }
@@ -2501,6 +2616,13 @@ void ResolvePlayerAnimation(void) {
 
 bool32 sub_08079B24(void) {
     if ((gPlayerEntity.base.action != PLAYER_MINISHDIE) && (gPlayerEntity.base.health == 0)) {
+#ifdef PC_PORT
+        /* A room change can respawn P2 at zero hearts mid-fall. Let
+         * PlayerInit install the hitbox and sprite before death takes
+         * over, so a fairy can return P2 to normal movement. */
+        if (gPlayerEntity.base.action == PLAYER_INIT && Port_Coop_CurrentPlayer() == 1)
+            return TRUE;
+#endif
         gPlayerState.flags &= ~PL_PARACHUTE;
         gPlayerEntity.base.knockbackDuration = gPlayerEntity.base.health;
         if (gPlayerState.field_0x7 == 0) {
@@ -2731,8 +2853,19 @@ void UpdatePlayerPalette(void) {
     }
     palette = GetPlayerPalette(FALSE);
     if (palette != gPlayerState.playerPalette) {
+        /* The per-player cache holds an 8-bit base ID. Apply the P2 tint
+         * only at load time, otherwise the wider ID misses every frame. */
         gPlayerState.playerPalette = palette;
+#ifdef PC_PORT
+        palette = Port_Coop_PlayerPalette(palette);
+#endif
         ChangeObjPalette(&gPlayerEntity.base, palette);
+#ifdef PC_PORT
+        /* A full palette pool falls back to slot zero. Retry on the next
+         * frame so a temporary shortage cannot leave P2 uncoloured. */
+        if (Port_Coop_IsP2Palette(palette) && gPlayerEntity.base.palette.b.b0 == 0)
+            gPlayerState.playerPalette = 0;
+#endif
     }
 }
 
@@ -4726,6 +4859,18 @@ u32 SetInventoryValue(u32 item, u32 value) {
     old_value = *address;
     masked_value = old_value & (3 << offset);
     *address = (old_value ^ masked_value) | value_update;
+#ifdef PC_PORT
+    /* The inventory is shared, but each player caches learned moves. Wait
+     * for the actual scroll so a trainer's temporary demo stays on P1. */
+    if ((item == ITEM_FOURSWORD || (item >= ITEM_SKILL_SPIN_ATTACK && item <= ITEM_SKILL_PERIL_BEAM) ||
+         (item >= ITEM_SKILL_FAST_SPIN && item <= ITEM_SKILL_LONG_SPIN)) &&
+        old_value != *address && Port_Coop_IsP2Active()) {
+        UpdatePlayerSkills();
+        int prev = Port_Coop_PushPlayer(1 - Port_Coop_CurrentPlayer());
+        UpdatePlayerSkills();
+        Port_Coop_PopPlayer(prev);
+    }
+#endif
     return masked_value >> offset;
 }
 
