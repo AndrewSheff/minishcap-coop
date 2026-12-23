@@ -159,3 +159,8 @@ android/local.properties
 android/.gradle/
 android/app/build/
 
+# Save companions, pending transactions and local snapshots
+tmc*.coop
+tmc*.coop.*
+.tmc*.sav.lock
+state_*.bin

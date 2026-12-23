@@ -1,3 +1,4 @@
+#include "port_version.h"
 #include "gba/io_reg.h"
 #include "main.h"
 #include <stdbool.h>
@@ -27,6 +28,7 @@
 #include "port_macos_bundle.h"
 #include "port_rom_picker.h"
 #include "port_runtime_config.h"
+#include "port_save.h"
 #include "port_tts.h"
 #include "port_types.h"
 #include "port_update_check.h"
@@ -363,6 +365,66 @@ static void Port_AndroidStageDefaults(void) {
 }
 #endif
 
+/* Never let a second instance present an inaccessible save as a blank file.
+ * The ROM determines the regional default, so ask only after it has loaded.
+ * An alternate profile applies to this session only. */
+static bool Port_ClaimSaveProfile(SDL_Window* window, bool headless) {
+    while (!Port_Save_TryLockProfile()) {
+        char message[384];
+        snprintf(message, sizeof(message),
+                 "Cannot open %s for saving. Close any other game using this profile and check folder permissions.",
+                 Port_Save_GetActivePath());
+        fprintf(stderr, "[SAVE] %s\n", message);
+        if (headless)
+            return false;
+#ifdef TMC_N64
+        return false;
+#else
+        char names[32][64];
+        int count = Port_Save_ListProfiles(names, 32);
+        for (int i = 0; i < count; ++i) {
+            if (!strcmp(names[i], Port_Save_GetActivePath())) {
+                if (i + 1 < count)
+                    memcpy(names[i], names[count - 1], sizeof(names[i]));
+                --count;
+                break;
+            }
+        }
+        const SDL_MessageBoxButtonData actions[] = {
+            { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Quit" },
+            { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Retry" },
+            { 0, 2, "Choose profile" },
+        };
+        SDL_MessageBoxData dialog = { SDL_MESSAGEBOX_WARNING, window, "Save profile unavailable",
+                                      message, count > 0 ? 3 : 2, actions, NULL };
+        int choice = 0;
+        if (!SDL_ShowMessageBox(&dialog, &choice) || choice <= 0)
+            return false;
+        if (choice == 2) {
+            const SDL_MessageBoxButtonData select[] = {
+                { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Back" },
+                { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Use profile" },
+                { 0, 2, "Next" },
+            };
+            dialog.title = "Choose save profile";
+            dialog.buttons = select;
+            dialog.numbuttons = count > 1 ? 3 : 2;
+            for (int i = 0; i < count; ++i) {
+                snprintf(message, sizeof(message), "Use %s for this session? Your default profile will stay the same.",
+                         names[i]);
+                if (!SDL_ShowMessageBox(&dialog, &choice) || choice <= 0)
+                    break;
+                if (choice == 1) {
+                    Port_Save_SetActivePath(names[i]);
+                    break;
+                }
+            }
+        }
+#endif
+    }
+    return true;
+}
+
 int main(int argc, char* argv[]) {
 #ifdef _WIN32
     /* Enable ANSI escape sequences on the Windows console for stdout+stderr. */
@@ -470,7 +532,6 @@ int main(int argc, char* argv[]) {
      * applied if the config doesn't name one. */
     {
         extern const char* Port_Config_ActiveSaveProfile(void);
-        extern int Port_Save_SetActivePath(const char* path);
         Port_Save_SetActivePath(Port_Config_ActiveSaveProfile());
     }
 
@@ -1015,6 +1076,8 @@ int main(int argc, char* argv[]) {
 #else
     Port_EnsureAssetsReadyWithDisplay(window, gRomData, gRomSize);
 #endif
+    if (!Port_ClaimSaveProfile(window, externalAutoplay))
+        return 1;
     { Port_RandoFileMenu_RestorePersistedSettings(); }
     Port_CheckForUpdates(window);
 

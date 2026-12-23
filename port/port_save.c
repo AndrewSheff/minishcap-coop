@@ -39,8 +39,10 @@
  */
 
 #include "port_types.h"
+#include "port_save.h"
 #include "region.h"
 #include <errno.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +52,8 @@
 #include <io.h>
 #else
 #include <dirent.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -81,6 +85,50 @@ static char sActivePath[SAVE_FILENAME_MAX] = DEFAULT_SAVE_FILENAME;
  * per-region default below must NOT override their choice. 0 in the default
  * case, where the multi-region build isolates each region into its own file. */
 static int sExplicitProfile = 0;
+
+/* The save file itself is replaced on commit. Lock a stable sibling for
+ * the lifetime of the loaded profile, including reads and crash recovery.
+ * Never unlink this file: another process could still hold its inode. */
+#ifdef _WIN32
+typedef HANDLE ProfileLock;
+#define NO_LOCK INVALID_HANDLE_VALUE
+#else
+typedef int ProfileLock;
+#define NO_LOCK (-1)
+#endif
+static ProfileLock sProfileLock = NO_LOCK;
+static int sProfileBusy;
+
+static ProfileLock LockProfile(const char* name) {
+    char path[SAVE_FILENAME_MAX + 8];
+    snprintf(path, sizeof(path), ".%s.lock", name);
+#ifdef _WIN32
+    return CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN, NULL);
+#else
+    int fd = open(path, O_CREAT | O_RDWR, 0600);
+    if (fd < 0)
+        return NO_LOCK;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        return NO_LOCK;
+    }
+    return fd;
+#endif
+}
+
+static void UnlockProfile(ProfileLock lock) {
+    if (lock == NO_LOCK)
+        return;
+#ifdef _WIN32
+    CloseHandle(lock);
+#else
+    close(lock);
+#endif
+}
+
+int Port_Save_ProfileBusy(void) {
+    return sProfileBusy;
+}
 
 /* ---- On-disk byte order -------------------------------------------------- */
 
@@ -360,61 +408,292 @@ static int CopyFileBytes(const char* src, const char* dst) {
     return ok;
 }
 
-/* Write the in-memory EEPROM to f in on-disk order. 1 on full write. */
-static int WriteEepromDiskOrder(FILE* f) {
-    static u8 disk[EEPROM_SIZE];
-    memcpy(disk, sEeprom, EEPROM_SIZE);
-    ReverseEepromBlocks(disk);
-    return fwrite(disk, 1, EEPROM_SIZE, f) == EEPROM_SIZE;
-}
-
-/* Write the in-memory EEPROM to `path` atomically: serialize to a sibling
- * temp file, flush it through to disk, then rename over the target. A crash
- * or power loss leaves either the old complete file or the new complete
- * file — never the truncated one that plain "wb" + fwrite produced (which
- * the next load treated as a blank save, silently wiping progress).
- * Returns 1 on success. */
-static int WriteEepromAtomic(const char* path) {
-    char tmp[SAVE_FILENAME_MAX + 8];
-    if ((size_t)snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= sizeof(tmp))
-        return 0;
-
+static int WriteTemp(const char* tmp, const void* data, size_t size) {
     FILE* f = fopen(tmp, "wb");
     if (!f)
         return 0;
-
-    int ok = WriteEepromDiskOrder(f);
-    if (ok) {
-        /* #20: a full buffer + failed flush/sync is exactly the ENOSPC/EIO
-         * case — treat it as a failed write instead of reporting success. */
-        ok = fflush(f) == 0;
+    int ok = fwrite(data, 1, size, f) == size && fflush(f) == 0;
 #ifdef _WIN32
-        if (ok)
-            ok = _commit(_fileno(f)) == 0;
+    if (ok)
+        ok = _commit(_fileno(f)) == 0;
 #else
-        if (ok)
-            ok = fsync(fileno(f)) == 0;
+    if (ok)
+        ok = fsync(fileno(f)) == 0;
 #endif
-    }
     if (fclose(f) != 0)
         ok = 0;
+    if (!ok)
+        remove(tmp);
+    return ok;
+}
+
+static int ReplaceFileAtomic(const char* tmp, const char* path) {
+#ifdef _WIN32
+    int ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    int ok = rename(tmp, path) == 0;
+#endif
+    if (!ok)
+        remove(tmp);
+    return ok;
+}
+
+static int WriteAtomic(const char* path, const void* data, size_t size) {
+    char tmp[PORT_COOP_PATH_SIZE + 16];
+    if ((size_t)snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= sizeof(tmp))
+        return 0;
+    return WriteTemp(tmp, data, size) && ReplaceFileAtomic(tmp, path);
+}
+
+static int WriteEepromAtomic(const char* path) {
+    static u8 disk[EEPROM_SIZE];
+    memcpy(disk, sEeprom, EEPROM_SIZE);
+    ReverseEepromBlocks(disk);
+    return WriteAtomic(path, disk, sizeof(disk));
+}
+
+static void ProfileSidecar(char out[PORT_COOP_PATH_SIZE], const char* profile, const char* suffix) {
+    /* Managed names always end in .sav and have at most 63 bytes. */
+    snprintf(out, PORT_COOP_PATH_SIZE, "%.*s%s", (int)strlen(profile) - 4, profile, suffix);
+}
+
+void Port_Save_CoopPath(char out[PORT_COOP_PATH_SIZE]) {
+    ProfileSidecar(out, sActivePath, ".coop");
+}
+
+/* Publish .coop first, then .sav. The journal holds the previous sidecar
+ * and both disk-order EEPROM images. If interrupted between the renames,
+ * the actual EEPROM determines which sidecar belongs to this profile.
+ * Neither the vanilla save format nor its checksums need to change. */
+typedef struct {
+    char magic[7];
+    u8 priorSize;
+    u8 prior[PORT_COOP_IMAGE_SIZE], next[PORT_COOP_IMAGE_SIZE];
+    u8 before[EEPROM_SIZE], after[EEPROM_SIZE];
+} CoopJournal;
+/* v1 stays byte-for-byte readable. A v2 journal adds the previous and
+ * next randomizer files when the seed actually changes. Keep the large
+ * scratch space off the stack; only the used prefix is written. */
+#define MAX_RANDOMIZER_BYTES (256u * 1024u)
+enum { STAGE_COOP = 1, STAGE_RANDO = 2, STAGE_FILE_EDIT = 4 };
+typedef struct {
+    CoopJournal pair;
+    u32 flags, oldSize, newSize, checksum;
+    u8 images[2 * MAX_RANDOMIZER_BYTES];
+} SaveJournal;
+static SaveJournal sJournal;
+static int sCoopStaged;
+static const char kJournalMagic[7] = "TMCPJ1";
+static const char kTripleMagic[7] = "TMCPJ2";
+
+static u32 JournalChecksum(size_t bytes) {
+    u32 result = 2166136261u;
+    const u8* data = (const u8*)&sJournal;
+    for (size_t i = 0; i < bytes; ++i)
+        result = (result ^ data[i]) * 16777619u;
+    return result;
+}
+
+/* Return zero for missing, negative for unreadable/empty/oversized. */
+static int ReadOptionalImage(const char* path, u8* data, size_t capacity) {
+    FILE* f = fopen(path, "rb");
+    if (!f)
+        return errno == ENOENT ? 0 : -1;
+    int size = (int)fread(data, 1, capacity, f);
+    int ok = size > 0 && fgetc(f) == EOF && !ferror(f);
+    if (fclose(f) != 0 || !ok)
+        return -1;
+    return size;
+}
+
+static int ValidPriorSize(int size) {
+    return size == 0 || size == 8 || size == 15 || size == PORT_COOP_IMAGE_SIZE;
+}
+
+static int RestoreImage(const char* path, const u8* bytes, size_t size) {
+    return size ? WriteAtomic(path, bytes, size) : (remove(path) == 0 || errno == ENOENT);
+}
+
+static int RecoverCoop(const char* profile) {
+    char path[PORT_COOP_PATH_SIZE], random[PORT_COOP_PATH_SIZE], pending[PORT_COOP_PATH_SIZE + 10];
+    ProfileSidecar(path, profile, ".coop");
+    ProfileSidecar(random, profile, ".randomizer");
+    snprintf(pending, sizeof(pending), "%s.pending", path);
+    CoopJournal* pair = &sJournal.pair;
+    int bytes = ReadOptionalImage(pending, (u8*)&sJournal, sizeof(sJournal));
+    if (!bytes)
+        return 1;
+    if (bytes < (int)sizeof(*pair) || !ValidPriorSize(pair->priorSize))
+        return 0;
+    if (!memcmp(pair->magic, kJournalMagic, sizeof(kJournalMagic)) && bytes == (int)sizeof(*pair)) {
+        sJournal.flags = STAGE_COOP;
+    } else {
+        if (memcmp(pair->magic, kTripleMagic, sizeof(kTripleMagic)) ||
+            (size_t)bytes < offsetof(SaveJournal, images) ||
+            !(sJournal.flags & STAGE_RANDO) || sJournal.flags > (STAGE_COOP | STAGE_RANDO) ||
+            sJournal.oldSize > MAX_RANDOMIZER_BYTES || !sJournal.newSize ||
+            sJournal.newSize > MAX_RANDOMIZER_BYTES ||
+            (size_t)bytes != offsetof(SaveJournal, images) + sJournal.oldSize + sJournal.newSize)
+            return 0;
+        u32 expected = sJournal.checksum;
+        sJournal.checksum = 0;
+        if (expected != JournalChecksum((size_t)bytes))
+            return 0;
+    }
+    u8 current[EEPROM_SIZE], actual[PORT_COOP_IMAGE_SIZE];
+    FILE* f = fopen(profile, "rb");
+    if (!f)
+        return 0;
+    int ok = fread(current, sizeof(current), 1, f) == 1;
+    if (fclose(f) != 0 || !ok)
+        return 0;
+    const int oldMain = !memcmp(current, pair->before, sizeof(current));
+    const int newMain = !memcmp(current, pair->after, sizeof(current));
+    int oldSide = 1, newSide = 1, oldSeed = 1, newSeed = 1;
+    if (sJournal.flags & STAGE_COOP) {
+        int size = ReadOptionalImage(path, actual, sizeof(actual));
+        oldSide = size == pair->priorSize && !memcmp(actual, pair->prior, (size_t)size);
+        newSide = size == PORT_COOP_IMAGE_SIZE && !memcmp(actual, pair->next, sizeof(actual));
+    }
+    if (sJournal.flags & STAGE_RANDO) {
+        static u8 seed[MAX_RANDOMIZER_BYTES];
+        int size = ReadOptionalImage(random, seed, sizeof(seed));
+        oldSeed = size == (int)sJournal.oldSize && !memcmp(seed, sJournal.images, (size_t)size);
+        newSeed = size == (int)sJournal.newSize && !memcmp(seed, sJournal.images + sJournal.oldSize, (size_t)size);
+    }
+    if ((!oldMain && !newMain) || (!oldSide && !newSide) || (!oldSeed && !newSeed))
+        return 0; /* externally changed or corrupt, never guess */
+    /* If the EEPROM did not change, finish only a fully published pair. */
+    int committed = newMain && (!oldMain || (newSide && newSeed));
+    if (committed) {
+        if (!newSide && !WriteAtomic(path, pair->next, sizeof(pair->next)))
+            return 0;
+        if (!newSeed && !WriteAtomic(random, sJournal.images + sJournal.oldSize, sJournal.newSize))
+            return 0;
+    } else {
+        if (!oldSide && !RestoreImage(path, pair->prior, pair->priorSize))
+            return 0;
+        if (!oldSeed && !RestoreImage(random, sJournal.images, sJournal.oldSize))
+            return 0;
+    }
+    char tmp[PORT_COOP_PATH_SIZE + 8];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", profile);
+    if (ReadOptionalImage(tmp, current, sizeof(current)) == EEPROM_SIZE && !memcmp(current, pair->after, sizeof(current)))
+        remove(tmp);
+    if (sJournal.flags & STAGE_RANDO) {
+        snprintf(tmp, sizeof(tmp), "%s.tmp", random);
+        remove(tmp);
+    }
+    return remove(pending) == 0;
+}
+
+static int BeginStaging(void) {
+    if (!sSaveTxnDepth && sEepromDirty)
+        Port_Save_Flush();
+    if (sEepromWriteBlocked || sSaveTxnDepth || sEepromDirty || !sEepromInited)
+        return 0;
+    if (!sCoopStaged) {
+        memset(&sJournal, 0, offsetof(SaveJournal, images));
+        memcpy(sJournal.pair.before, sEeprom, EEPROM_SIZE);
+    }
+    return 1;
+}
+
+/* Call after staging any changed sidecars. Even a plain file operation
+ * (e.g. deleting a solo slot) needs rollback if the UI reports failure.
+ * Keep the original retry-on-flush behavior for ordinary unstaged saves. */
+int Port_Save_StageFileEdit(void) {
+    if (sCoopStaged)
+        return 1;
+    if (!BeginStaging())
+        return 0;
+    sCoopStaged = STAGE_FILE_EDIT;
+    return 1;
+}
+
+void Port_Save_CancelStaging(void) {
+    sCoopStaged = 0;
+}
+
+int Port_Save_StageCoop(const unsigned char image[PORT_COOP_IMAGE_SIZE]) {
+    if (!BeginStaging() || (sCoopStaged & STAGE_COOP))
+        return 0;
+    memcpy(sJournal.pair.next, image, PORT_COOP_IMAGE_SIZE);
+    sCoopStaged |= STAGE_COOP;
+    return 1;
+}
+
+int Port_Save_StageRandomizer(const void* image, unsigned size) {
+    if (!image || !size || size > MAX_RANDOMIZER_BYTES || !BeginStaging() || (sCoopStaged & STAGE_RANDO))
+        return 0;
+    char path[PORT_COOP_PATH_SIZE];
+    ProfileSidecar(path, sActivePath, ".randomizer");
+    int n = ReadOptionalImage(path, sJournal.images, MAX_RANDOMIZER_BYTES);
+    if (n < 0)
+        return 0;
+    if ((unsigned)n == size && !memcmp(sJournal.images, image, size))
+        return 1;
+    sJournal.oldSize = (u32)n;
+    sJournal.newSize = size;
+    memcpy(sJournal.images + n, image, size);
+    sCoopStaged |= STAGE_RANDO;
+    return 1;
+}
+
+static int CommitCoop(void) {
+    char path[PORT_COOP_PATH_SIZE], pending[PORT_COOP_PATH_SIZE + 10], tmp[SAVE_FILENAME_MAX + 8];
+    char random[PORT_COOP_PATH_SIZE], seedTmp[PORT_COOP_PATH_SIZE + 8];
+    Port_Save_CoopPath(path);
+    ProfileSidecar(random, sActivePath, ".randomizer");
+    snprintf(pending, sizeof(pending), "%s.pending", path);
+    snprintf(tmp, sizeof(tmp), "%s.tmp", sActivePath);
+    snprintf(seedTmp, sizeof(seedTmp), "%s.tmp", random);
+    CoopJournal* pair = &sJournal.pair;
+    const int coop = sCoopStaged & STAGE_COOP, seed = sCoopStaged & STAGE_RANDO;
+    if (coop) {
+        int size = ReadOptionalImage(path, pair->prior, sizeof(pair->prior));
+        if (!ValidPriorSize(size))
+            return 0;
+        pair->priorSize = (u8)size;
+    }
+    memcpy(pair->after, sEeprom, EEPROM_SIZE);
+    ReverseEepromBlocks(pair->after);
+    if (!WriteTemp(tmp, pair->after, EEPROM_SIZE))
+        return 0;
+    if (seed && !WriteTemp(seedTmp, sJournal.images + sJournal.oldSize, sJournal.newSize)) {
+        remove(tmp);
+        return 0;
+    }
+    size_t bytes = sizeof(*pair);
+    ReverseEepromBlocks(pair->before);
+    memcpy(pair->magic, seed ? kTripleMagic : kJournalMagic, sizeof(kJournalMagic));
+    if (seed) {
+        sJournal.flags = sCoopStaged;
+        bytes = offsetof(SaveJournal, images) + sJournal.oldSize + sJournal.newSize;
+        sJournal.checksum = JournalChecksum(bytes);
+    }
+    int prepared = WriteAtomic(pending, &sJournal, bytes);
+    ReverseEepromBlocks(pair->before);
+    int sideDone = prepared && (!coop || WriteAtomic(path, pair->next, sizeof(pair->next)));
+    int seedDone = sideDone && (!seed || ReplaceFileAtomic(seedTmp, random));
+    int ok = seedDone && ReplaceFileAtomic(tmp, sActivePath);
     if (!ok) {
         remove(tmp);
-        return 0;
+        if (seed)
+            remove(seedTmp);
+        int rollback = 1;
+        if (seedDone && seed && !RestoreImage(random, sJournal.images, sJournal.oldSize))
+            rollback = 0;
+        if (sideDone && coop && !RestoreImage(path, pair->prior, pair->priorSize))
+            rollback = 0;
+        if (!rollback) {
+            sEepromWriteBlocked = 1;
+            return 0; /* retain the journal for recovery */
+        }
     }
-
-#ifdef _WIN32
-    if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
-        remove(tmp);
-        return 0;
-    }
-#else
-    if (rename(tmp, path) != 0) {
-        remove(tmp);
-        return 0;
-    }
-#endif
-    return 1;
+    if (prepared && remove(pending) != 0)
+        sEepromWriteBlocked = 1;
+    return ok;
 }
 
 static void FlushEepromFile(void);
@@ -451,12 +730,38 @@ static void ResolveRegionDefaultPath(void) {
 }
 #endif
 
-static void LoadEepromFile(void) {
-    int legacyRamOrder = 0;
+int Port_Save_TryLockProfile(void) {
+    if (sProfileLock != NO_LOCK)
+        return 1;
 #ifdef MULTI_REGION
     ResolveRegionDefaultPath();
 #endif
+    sProfileLock = LockProfile(sActivePath);
+    if (sProfileLock == NO_LOCK) {
+        sProfileBusy = 1;
+        return 0;
+    }
+    if (sProfileBusy)
+        sEepromInited = 0;
+    sProfileBusy = 0;
+    return 1;
+}
+
+static void LoadEepromFile(void) {
+    int legacyRamOrder = 0;
+    if (!Port_Save_TryLockProfile()) {
+        fprintf(stderr, "[SAVE] %s is in use or unavailable. Writes disabled.\n", sActivePath);
+        memset(sEeprom, 0xff, sizeof(sEeprom));
+        sEepromWriteBlocked = 1;
+        return;
+    }
     sEepromWriteBlocked = 0;
+    if (!RecoverCoop(sActivePath)) {
+        fprintf(stderr, "[SAVE] Incomplete co-op transaction on %s. Writes disabled.\n", sActivePath);
+        memset(sEeprom, 0xff, sizeof(sEeprom));
+        sEepromWriteBlocked = 1;
+        return;
+    }
     FILE* probe = fopen(sActivePath, "rb");
     if (!probe) {
         const int openError = errno;
@@ -569,6 +874,18 @@ void Port_Save_BeginTransaction(void) {
 int Port_Save_EndTransaction(void) {
     if (sSaveTxnDepth > 0)
         sSaveTxnDepth--;
+    if (!sSaveTxnDepth && sCoopStaged) {
+        int ok = sEepromDirty && !sEepromWriteBlocked &&
+                 (sCoopStaged == STAGE_FILE_EDIT ? WriteEepromAtomic(sActivePath) : CommitCoop());
+        sCoopStaged = 0;
+        if (!ok) {
+            /* A retry must repeat the whole operation, including the UI. */
+            memcpy(sEeprom, sJournal.pair.before, EEPROM_SIZE);
+            fprintf(stderr, "[SAVE] Failed to commit save operation for %s.\n", sActivePath);
+        }
+        sEepromDirty = 0;
+        return ok;
+    }
     if (sSaveTxnDepth == 0)
         FlushEepromFile();
     return !sEepromWriteBlocked && !sEepromDirty;
@@ -644,6 +961,8 @@ u16 EEPROMCompare(u16 block, const u16* src) {
  * default tmc.sav stays in effect. Returns 0 without switching if pending
  * writes cannot be flushed; callers must not persist the requested profile. */
 int Port_Save_SetActivePath(const char* path) {
+    if (sSaveTxnDepth || sCoopStaged)
+        return 0;
     if (path == NULL || path[0] == '\0') {
         path = DEFAULT_SAVE_FILENAME;
     } else if (!IsManagedProfilePath(path)) {
@@ -662,12 +981,28 @@ int Port_Save_SetActivePath(const char* path) {
             return 0;
         }
     }
-    strncpy(sActivePath, path, sizeof(sActivePath) - 1);
-    sActivePath[sizeof(sActivePath) - 1] = '\0';
+    const int named = strcmp(path, DEFAULT_SAVE_FILENAME) != 0;
+    char target[SAVE_FILENAME_MAX];
+    snprintf(target, sizeof(target), "%s", path);
+    if (sProfileLock != NO_LOCK) {
+#ifdef MULTI_REGION
+        if (!named && (REGION_IS_EU || REGION_IS_JP))
+            snprintf(target, sizeof(target), "%s", REGION_IS_EU ? "tmc_eu.sav" : "tmc_jp.sav");
+#endif
+        if (strcmp(sActivePath, target) != 0) {
+            ProfileLock next = LockProfile(target);
+            if (next == NO_LOCK)
+                return 0;
+            UnlockProfile(sProfileLock);
+            sProfileLock = next;
+        }
+    }
+    strcpy(sActivePath, target);
+    sProfileBusy = 0;
     /* A named profile (anything other than the default tmc.sav) is the user's
      * explicit, region-agnostic choice; the multi-region per-region default
      * (ResolveRegionDefaultPath) must not override it. */
-    sExplicitProfile = (strcmp(path, DEFAULT_SAVE_FILENAME) != 0);
+    sExplicitProfile = named;
     /* Force a reload on next access so any read after this point hits
      * the new file. */
     sEepromInited = 0;
@@ -678,6 +1013,63 @@ int Port_Save_SetActivePath(const char* path) {
 
 const char* Port_Save_GetActivePath(void) {
     return sActivePath;
+}
+
+/* Keep saved partner slots and randomizer bindings with a copied or
+ * renamed profile. Refuse destinations with orphaned files or a pending
+ * transaction. Never copy quicksaves: they belong to the original run. */
+static const char* const kSidecars[] = { ".coop", ".randomizer" };
+
+static int PathPresent(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f)
+        return errno == ENOENT ? 0 : -1;
+    fclose(f);
+    return 1;
+}
+
+static int TransferProfile(const char* from, const char* to, int move) {
+    char src[2][PORT_COOP_PATH_SIZE], dst[2][PORT_COOP_PATH_SIZE];
+    int transferred[2] = { 0, 0 };
+    char journal[PORT_COOP_PATH_SIZE + 10];
+    if (PathPresent(to) || !RecoverCoop(from))
+        return 0;
+    for (int i = 0; i < 2; ++i) {
+        ProfileSidecar(src[i], from, kSidecars[i]);
+        ProfileSidecar(dst[i], to, kSidecars[i]);
+        if (PathPresent(dst[i]))
+            return 0;
+    }
+    snprintf(journal, sizeof(journal), "%s.pending", dst[0]);
+    if (PathPresent(journal))
+        return 0;
+    for (int i = 0; i < 2; ++i) {
+        int present = PathPresent(src[i]);
+        if (!present)
+            continue;
+        if (present < 0)
+            goto rollback;
+        if (move) {
+            if (rename(src[i], dst[i]) != 0)
+                goto rollback;
+        } else if (!CopyFileBytes(src[i], dst[i])) {
+            remove(dst[i]);
+            goto rollback;
+        }
+        transferred[i] = 1;
+    }
+    if (move ? rename(from, to) == 0 : WriteEepromAtomic(to))
+        return 1;
+rollback:
+    for (int i = 0; i < 2; ++i) {
+        if (transferred[i]) {
+            if (move)
+                rename(dst[i], src[i]);
+            else
+                remove(dst[i]);
+        }
+    }
+    return 0;
 }
 
 /* Snapshot the in-memory EEPROM into a named profile file without
@@ -697,7 +1089,14 @@ int Port_Save_SaveAsProfile(const char* path) {
         LoadEepromFile();
         sEepromInited = 1;
     }
-    return WriteEepromAtomic(path);
+    if (sEepromWriteBlocked || sEepromDirty || sSaveTxnDepth)
+        return 0;
+    ProfileLock target = LockProfile(path);
+    if (target == NO_LOCK)
+        return 0;
+    int ok = TransferProfile(sActivePath, path, 0);
+    UnlockProfile(target);
+    return ok;
 }
 
 /* List `tmc.sav` and `tmc_*.sav` files in cwd. Caller passes a fixed-
@@ -714,11 +1113,8 @@ int Port_Save_ListProfiles(char out[][SAVE_FILENAME_MAX], int max) {
         if (n >= max)
             break;
         const char* name = fd.cFileName;
-        if (strcmp(name, DEFAULT_SAVE_FILENAME) == 0 || strncmp(name, "tmc_", 4) == 0) {
-            strncpy(out[n], name, SAVE_FILENAME_MAX - 1);
-            out[n][SAVE_FILENAME_MAX - 1] = '\0';
-            n++;
-        }
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && IsManagedProfilePath(name))
+            strcpy(out[n++], name);
     } while (FindNextFileA(h, &fd));
     FindClose(h);
 #else
@@ -730,16 +1126,10 @@ int Port_Save_ListProfiles(char out[][SAVE_FILENAME_MAX], int max) {
         if (n >= max)
             break;
         const char* name = ent->d_name;
-        const size_t len = strlen(name);
-        if (len < 4)
-            continue;
-        /* Match `tmc.sav` exactly OR `tmc_*.sav`. */
-        if (strcmp(name, DEFAULT_SAVE_FILENAME) == 0 ||
-            (strncmp(name, "tmc_", 4) == 0 && len > 8 && strcmp(name + len - 4, ".sav") == 0)) {
-            strncpy(out[n], name, SAVE_FILENAME_MAX - 1);
-            out[n][SAVE_FILENAME_MAX - 1] = '\0';
-            n++;
-        }
+        /* Never truncate a name into a different, selectable profile. */
+        struct stat st;
+        if (IsManagedProfilePath(name) && stat(name, &st) == 0 && S_ISREG(st.st_mode))
+            strcpy(out[n++], name);
     }
     closedir(d);
 #endif
@@ -768,7 +1158,7 @@ static int IsManagedProfilePath(const char* path) {
     if (strncmp(path, "tmc_", 4) != 0)
         return 0;
     const size_t len = strlen(path);
-    if (len <= 8)
+    if (len <= 8 || len >= SAVE_FILENAME_MAX)
         return 0; /* "tmc_X.sav" minimum */
     if (strcmp(path + len - 4, ".sav") != 0)
         return 0;
@@ -783,7 +1173,22 @@ int Port_Save_DeleteProfile(const char* path) {
         return 0;
     if (strcmp(path, sActivePath) == 0)
         return 0; /* refuse to delete active */
-    return remove(path) == 0 ? 1 : 0;
+    ProfileLock target = LockProfile(path);
+    if (target == NO_LOCK)
+        return 0;
+    if (!RecoverCoop(path) || remove(path) != 0) {
+        UnlockProfile(target);
+        return 0;
+    }
+    int ok = 1;
+    for (int i = 0; i < 2; ++i) {
+        char sidecar[PORT_COOP_PATH_SIZE];
+        ProfileSidecar(sidecar, path, kSidecars[i]);
+        if (remove(sidecar) != 0 && errno != ENOENT)
+            ok = 0;
+    }
+    UnlockProfile(target);
+    return ok;
 }
 
 /* Rename a profile file. Both args must look like managed profile
@@ -799,18 +1204,23 @@ int Port_Save_RenameProfile(const char* oldPath, const char* newPath) {
         return 0; /* don't rename default away */
     if (strcmp(oldPath, newPath) == 0)
         return 1; /* no-op */
-    /* Refuse clobbering an existing file — fail-stop is safer than
-     * silently replacing somebody else's save. */
-    FILE* probe = fopen(newPath, "rb");
-    if (probe) {
-        fclose(probe);
+    if (sSaveTxnDepth || sEepromDirty)
         return 0;
-    }
-    if (rename(oldPath, newPath) != 0)
+    const int active = strcmp(oldPath, sActivePath) == 0;
+    ProfileLock source = active && sProfileLock != NO_LOCK ? sProfileLock : LockProfile(oldPath);
+    if (source == NO_LOCK)
         return 0;
-    if (strcmp(oldPath, sActivePath) == 0) {
+    ProfileLock target = LockProfile(newPath);
+    int ok = target != NO_LOCK && TransferProfile(oldPath, newPath, 1);
+    if (ok && active) {
+        sProfileLock = target;
+        sExplicitProfile = 1;
         strncpy(sActivePath, newPath, SAVE_FILENAME_MAX - 1);
         sActivePath[SAVE_FILENAME_MAX - 1] = '\0';
+    } else {
+        UnlockProfile(target);
     }
-    return 1;
+    if (source != sProfileLock)
+        UnlockProfile(source);
+    return ok;
 }

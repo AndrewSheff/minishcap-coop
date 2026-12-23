@@ -38,7 +38,28 @@ static void MakeSave(u32 flagsOffset, int beaten) {
     assert(fclose(f) == 0);
 }
 
+static void CheckProfileList(void) {
+    char names[8][64];
+    assert(mkdir("tmc_folder.sav", 0700) == 0);
+    const char* tooLong = "tmc_012345678901234567890123456789012345678901234567890123456789.sav";
+    FILE* f = fopen(tooLong, "wb");
+    assert(f && fclose(f) == 0);
+    f = fopen("tmc_valid.sav", "wb");
+    assert(f && fclose(f) == 0);
+    int found = 0;
+    int count = Port_Save_ListProfiles(names, 8);
+    for (int i = 0; i < count; ++i) {
+        if (strcmp(names[i], "tmc.sav") == 0)
+            continue;
+        assert(strcmp(names[i], "tmc_valid.sav") == 0);
+        ++found;
+    }
+    assert(found == 1);
+    assert(remove(tooLong) == 0 && remove("tmc_valid.sav") == 0 && rmdir("tmc_folder.sav") == 0);
+}
+
 int main(int argc, char** argv) {
+    CheckProfileList();
     assert(argc == 2);
     if (strcmp(argv[1], "switch") == 0) {
         EEPROMConfigure(0x40);
