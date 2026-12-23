@@ -23,6 +23,7 @@
 #include "port_scripts.h"
 #ifdef PC_PORT
 #include "rando/rando_keymap.h"
+#include "port_coop.h"
 #if defined(MODE1_GBA_WIDTH) && (MODE1_GBA_WIDTH > 240)
 extern int Port_Widescreen_EffectiveViewWidth(void);
 #endif
@@ -179,20 +180,39 @@ void Bird_Type2_Init(BirdEntity* this) {
 void Bird_Type2_Action1(BirdEntity* this) {
     if ((gPlayerState.flags & PL_MINISH) != 0) {
         sub_0800445C(super);
-    } else if (IsCollidingPlayer(super) != 0) {
-        u8 item = ITEM_OCARINA;
-        u8 subtype = 0;
-#ifdef PC_PORT
-        /* Randomizer: the falling-bird ocarina is the Fortress of Winds
-         * dungeon prize (.logic Fortress_Prize). */
-        (void)Rando_OverrideLocationKey(
-            Rando_BuildScriptedKey(RANDO_SCRIPTED_KEY_SPECIAL, RANDO_SPECIAL_KEY_FORTRESS_PRIZE, 0, 0), &item,
-            &subtype);
-#endif
-        CreateItemEntity(item, subtype, 0);
-        gSave.windcrests |= 0x10000000;
-        DeleteThisEntity();
+        return;
     }
+#ifdef PC_PORT
+    /* The Wind Tribe's prize is a Bird object, not a ground item. Use
+     * the collector's context for both parts of the item presentation. */
+    int prev = -1;
+    if (!IsCollidingPlayer(super)) {
+        prev = Port_Coop_PushOtherPlayer();
+        if (prev < 0)
+            return;
+        if ((gPlayerState.flags & PL_MINISH) || !IsCollidingPlayer(super)) {
+            Port_Coop_PopPlayer(prev);
+            return;
+        }
+    }
+#else
+    if (!IsCollidingPlayer(super))
+        return;
+#endif
+    u8 item = ITEM_OCARINA;
+    u8 subtype = 0;
+#ifdef PC_PORT
+    (void)Rando_OverrideLocationKey(
+        Rando_BuildScriptedKey(RANDO_SCRIPTED_KEY_SPECIAL, RANDO_SPECIAL_KEY_FORTRESS_PRIZE, 0, 0), &item, &subtype);
+    bool32 awarded = CreateItemEntityWithFlag(item, subtype, 0, 0);
+    Port_Coop_PopPlayer(prev);
+    if (!awarded)
+        return; /* Keep the pickup on the ground until the animation can start. */
+#else
+    CreateItemEntity(item, subtype, 0);
+#endif
+    gSave.windcrests |= 0x10000000;
+    DeleteThisEntity();
 }
 
 void Bird_Type3(BirdEntity* this) {

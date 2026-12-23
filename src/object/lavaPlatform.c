@@ -15,6 +15,7 @@
 #include "sound.h"
 #ifdef PC_PORT
 #include "port_rom.h"
+#include "port_coop.h"
 #endif
 
 typedef struct {
@@ -45,6 +46,11 @@ void sub_080926E4(LavaPlatformEntity*);
 void sub_0809264C(LavaPlatformEntity*);
 void sub_08092620(LavaPlatformEntity*);
 bool32 LavaPlatform_IsPlayerOnPlatform(LavaPlatformEntity*);
+#ifdef PC_PORT
+static void LavaPlatform_RaiseRiders(LavaPlatformEntity* this);
+#else
+#define LavaPlatform_RaiseRiders(this) (gPlayerState.spriteOffsetY = -3)
+#endif
 void LavaPlatform_Type0Init(LavaPlatformEntity*);
 void LavaPlatform_Type0Action1(LavaPlatformEntity*);
 void LavaPlatform_Type0Action2(LavaPlatformEntity*);
@@ -147,7 +153,7 @@ void LavaPlatform_Type1Action2(LavaPlatformEntity* this) {
             super->action = 3;
             super->flags &= ~ENT_COLLIDE;
             super->timer = 20;
-            gPlayerState.spriteOffsetY = -3;
+            LavaPlatform_RaiseRiders(this);
         }
     }
 }
@@ -155,7 +161,7 @@ void LavaPlatform_Type1Action2(LavaPlatformEntity* this) {
 /** Player is standing on the platform. */
 void LavaPlatform_Type1Action3(LavaPlatformEntity* this) {
     if (LavaPlatform_IsPlayerOnPlatform(this)) {
-        gPlayerState.spriteOffsetY = -3;
+        LavaPlatform_RaiseRiders(this);
     }
     if (--super->timer == 0) {
         super->action = 4;
@@ -225,7 +231,7 @@ void LavaPlatform_Type1Action6(LavaPlatformEntity* this) {
         if ((super->frame & ANIM_DONE) != 0) {
             sub_0809264C(this);
             if (tmp) {
-                gPlayerState.spriteOffsetY = -3;
+                LavaPlatform_RaiseRiders(this);
             }
         }
     }
@@ -316,12 +322,11 @@ void sub_0809264C(LavaPlatformEntity* this) {
     InitializeAnimation(super, super->animationState);
 }
 
-bool32 LavaPlatform_IsPlayerOnPlatform(LavaPlatformEntity* this) {
+static bool32 LavaPlatform_CheckRider(LavaPlatformEntity* this) {
     if ((gPlayerState.flags & PL_MINISH) == 0 && EntityInRectRadius(super, &gPlayerEntity.base, 0x10, 0x10) &&
         PlayerCanBeMoved()) {
         gPlayerState.field_0x14 = 1;
         if (gPlayerEntity.base.z.HALF.HI == 0) {
-            super->subtimer = 1;
             return TRUE;
         }
     }
@@ -329,8 +334,46 @@ bool32 LavaPlatform_IsPlayerOnPlatform(LavaPlatformEntity* this) {
     return FALSE;
 }
 
+/* Only the supporting phases call this. Keep separate bits for the
+ * current player and the partner, reset at the start of each update.
+ * Either rider starts the shared countdown, even when boarding alone. */
+bool32 LavaPlatform_IsPlayerOnPlatform(LavaPlatformEntity* this) {
+    if (LavaPlatform_CheckRider(this))
+        super->subtimer |= 1;
+#ifdef PC_PORT
+    int prev = Port_Coop_PushOtherPlayer();
+    if (prev >= 0) {
+        if (LavaPlatform_CheckRider(this))
+            super->subtimer |= 2;
+        Port_Coop_PopPlayer(prev);
+    }
+#endif
+    return super->subtimer != 0;
+}
+
+#ifdef PC_PORT
+static void LavaPlatform_RaiseRiders(LavaPlatformEntity* this) {
+    if (super->subtimer & 1)
+        gPlayerState.spriteOffsetY = -3;
+    if (super->subtimer & 2) {
+        int prev = Port_Coop_PushOtherPlayer();
+        if (prev >= 0) {
+            gPlayerState.spriteOffsetY = -3;
+            Port_Coop_PopPlayer(prev);
+        }
+    }
+}
+#endif
+
 void sub_080926E4(LavaPlatformEntity* this) {
+#ifdef PC_PORT
+    const s16 x = super->x.HALF.HI, y = super->y.HALF.HI;
+    SyncPlayerToPlatform(super, super->subtimer & 1);
+    if (super->subtimer & 2)
+        Port_Coop_CarryOtherPlayer(super->x.HALF.HI - x, super->y.HALF.HI - y);
+#else
     SyncPlayerToPlatform(super, super->subtimer);
+#endif
     if (super->action == 1) {
         (super->parent)->x.HALF.HI = super->x.HALF.HI;
         (super->parent)->y.HALF.HI = super->y.HALF.HI;

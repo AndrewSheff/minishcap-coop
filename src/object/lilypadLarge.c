@@ -17,6 +17,9 @@
 #include "player.h"
 #include "tiles.h"
 #include "scroll.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 extern u32 sub_080040A2(Entity*);
 extern s8 gUnk_08126EE4[];
@@ -94,6 +97,26 @@ void LilypadLarge_Init(LilypadLargeEntity* this) {
     LilypadLarge_Action1(this);
 }
 
+#ifdef PC_PORT
+/* Before P1 boards, P2 can step onto the pad from shore. Only apply the
+ * platform support and movement. Steering and exits still belong to P1. */
+static bool32 SupportPartner(Entity* pad) {
+    int prev = Port_Coop_PushOtherPlayer();
+    bool32 aboard = FALSE;
+    if (prev >= 0) {
+        Entity* player = &gPlayerEntity.base;
+        if (player->z.WORD == 0 && (pad->collisionLayer & player->collisionLayer) &&
+            PlayerCanBeMoved() && sub_0806FC80(pad, player, 0x18)) {
+            gPlayerState.lilypad = pad;
+            gPlayerState.flags |= PL_FLAGS2;
+            aboard = TRUE;
+        }
+        Port_Coop_PopPlayer(prev);
+    }
+    return aboard;
+}
+#endif
+
 void LilypadLarge_Action1(LilypadLargeEntity* this) {
     static const u32 gUnk_08120620[] = {
         0x5000,
@@ -107,6 +130,10 @@ void LilypadLarge_Action1(LilypadLargeEntity* this) {
     u32 uVar5;
     u32 tmp;
     u32 uVar4;
+#ifdef PC_PORT
+    const s16 oldX = super->x.HALF.HI, oldY = super->y.HALF.HI;
+    const bool32 partnerAboard = SupportPartner(super);
+#endif
 
     super->flags |= 0x20;
     if (sub_0806FC80(super, &gPlayerEntity.base, 0x18) != 0) {
@@ -159,6 +186,11 @@ void LilypadLarge_Action1(LilypadLargeEntity* this) {
             SoundReq(SFX_WATER_WALK);
         }
         if ((super->contactFlags & 0x7f) == 0x13) {
+#ifdef PC_PORT
+            const bool32 partnerPull = (super->contactFlags & CONTACT_NOW) &&
+                                       Port_Coop_IsPlayer2Entity(super->contactedEntity);
+            const int prev = partnerPull ? Port_Coop_PushOtherPlayer() : -1;
+#endif
             sVar10 = gPlayerEntity.base.x.HALF.HI + gUnk_08126EE4[gPlayerEntity.base.animationState & 0xe];
             uVar4 = gPlayerEntity.base.y.HALF.HI + gUnk_08126EE4[gPlayerEntity.base.animationState | 1];
             super->direction = CalculateDirectionTo(super->x.HALF.HI, super->y.HALF.HI, sVar10, uVar4);
@@ -173,9 +205,19 @@ void LilypadLarge_Action1(LilypadLargeEntity* this) {
                 case 1:
                     tmp = 0x200;
                     break;
+#ifdef PC_PORT
+                default:
+                    tmp = 0;
+                    break;
+#endif
             }
-
+#ifdef PC_PORT
+            Port_Coop_PopPlayer(prev);
+            if (partnerPull && (partnerAboard || prev < 0))
+                tmp = 0;
+#else
             //! @bug: tmp could be uninitialized here
+#endif
             sVar3 = FixedMul(gSineTable[(u32)super->direction * 8], ((s16)tmp) >> 8);
             sVar3 = FixedDiv(sVar3, 0x100);
             this->unk_6c = this->unk_6c + (((s32)sVar3 << 0x10) >> 8);
@@ -322,6 +364,10 @@ void LilypadLarge_Action1(LilypadLargeEntity* this) {
             CreateLargeRippleFxRandom(super, 8, 10);
         }
     }
+#ifdef PC_PORT
+    if (partnerAboard)
+        Port_Coop_CarryOtherPlayer(super->x.HALF.HI - oldX, super->y.HALF.HI - oldY);
+#endif
     sub_08085F48(this);
 }
 

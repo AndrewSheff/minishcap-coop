@@ -330,11 +330,20 @@ void sub_0808AFD4(PullableMushroomEntity* this) {
 #ifdef PC_PORT
     /* child-creation-failed path: super->child can be NULL here (same
        precondition guarded in sub_0808ADA0); the deref below SIGSEGVs on PC. */
-    if (super->child == NULL) {
+    Entity* cap = super->child;
+    if (cap == NULL) {
         return;
     }
-#endif
+    /* A short jump can leave the player facing away from the stem on
+     * the next grab. Retract along the pull axis from the actual cap
+     * position, or it can travel away until its coordinate wraps. */
+    if (super->animationState & 1)
+        cap->direction = cap->x.HALF.HI > super->x.HALF.HI ? DirectionWest : DirectionEast;
+    else
+        cap->direction = cap->y.HALF.HI > super->y.HALF.HI ? DirectionNorth : DirectionSouth;
+#else
     (super->child)->direction = DirectionTurnAround(super->direction);
+#endif
     SoundReq(SFX_130);
 }
 
