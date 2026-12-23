@@ -13,6 +13,22 @@
 
 #ifdef PC_PORT
 
+/* Shared by the allocator and in-process snapshots. FightManagerHelper
+ * and EnemyInteractionManager need 120 bytes including links on 64-bit. */
+typedef struct {
+    void* prev;
+    void* next;
+    u8 data[0x70];
+} PortManagerSlot;
+extern PortManagerSlot gUnk_02033290[MAX_MANAGERS];
+/* Entity storage defined by port_linked_stubs.c and used by the
+ * in-memory snapshot backend when restoring both players. */
+extern LinkedList gEntityListsBackup[9];
+extern u8 gzHeap[0x1000];
+extern u32 gRand;
+void Port_RestorePlayerHitbox(void);
+Hitbox* Port_ArrowHitbox(u8 animationState);
+
 /* Append the second player after the original slots. Saved references
  * for P1, the auxiliary pool and the regular pool keep their indices. */
 #define PC_ENTITY_SLOT_PLAYER2 (1 + MAX_AUX_PLAYER_ENTITIES + MAX_ENTITIES)

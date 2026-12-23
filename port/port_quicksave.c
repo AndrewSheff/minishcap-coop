@@ -61,6 +61,8 @@ extern int fileno(FILE*);
 #include "main.h"
 #include "entity.h"
 #include "port_player_storage.h"
+#include "port_coop.h"
+#include "port_coop_snapshot.h"
 #include "port_gba_mem.h"
 #include "port_runtime_config.h"
 #include "region.h" /* REGION_IS_EU/JP — per-region savestate isolation (#21) */
@@ -519,7 +521,15 @@ static int ReadSlotFromDisk(int slot) {
  *   Public API
  * ============================================================ */
 
+/* Both the F8 toggle and an already joined partner select the extended
+ * slots. Never put a second player into a single-player v7 snapshot. */
+static int UseCoopSnapshots(void) {
+    return Port_Config_CoopP2JoinEnabled() || Port_Coop_IsP2Active();
+}
+
 int Port_QuickSave_SaveSlot(int slot) {
+    if (UseCoopSnapshots())
+        return Port_CoopSnapshot_SaveSlot(slot);
     if (slot < 0 || slot >= NUM_SLOTS)
         return 0;
     if (!Snapshot_Capture(&sSlots[slot]))
@@ -531,7 +541,25 @@ int Port_QuickSave_SaveSlot(int slot) {
     return 1;
 }
 
+int Port_QuickSave_SaveBeforeQuit(void) {
+    return UseCoopSnapshots() ? Port_CoopSnapshot_SaveBeforeQuit() : Port_QuickSave_SaveSlot(0);
+}
+
+int Port_QuickSave_IsMemoryOnly(int slot) {
+    return UseCoopSnapshots() && Port_CoopSnapshot_IsMemoryOnly(slot);
+}
+
+const char* Port_QuickSave_LastLoadError(void) {
+    return UseCoopSnapshots() ? Port_CoopSnapshot_LastLoadError() : "Slot empty or unavailable.";
+}
+
+const char* Port_QuickSave_LastSaveError(void) {
+    return UseCoopSnapshots() ? Port_CoopSnapshot_LastSaveError() : "Save failed. Check free space and folder permissions.";
+}
+
 int Port_QuickSave_LoadSlot(int slot) {
+    if (UseCoopSnapshots())
+        return Port_CoopSnapshot_LoadSlot(slot);
     /* Refuse any state restore under Console-Parity — covers the menu/imgui
      * load buttons too, not just the F-key hotkeys. */
     if (Port_Config_GetConsoleParity())
@@ -561,6 +589,8 @@ int Port_QuickSave_LoadSlot(int slot) {
 }
 
 int Port_QuickSave_HasSlot(int slot) {
+    if (UseCoopSnapshots())
+        return Port_CoopSnapshot_HasSlot(slot);
     if (slot < 0 || slot >= NUM_SLOTS)
         return 0;
     if (sSlots[slot].valid)
@@ -585,6 +615,8 @@ int Port_QuickSave_HasSlot(int slot) {
 static Slot sPracticeSlot;
 
 int Port_QuickSave_SavePractice(void) {
+    if (UseCoopSnapshots())
+        return Port_CoopSnapshot_SavePractice();
     if (!Snapshot_Capture(&sPracticeSlot))
         return 0;
     fprintf(stderr, "[quicksave] practice point set (%zu bytes)\n", sPracticeSlot.bytes);
@@ -592,6 +624,8 @@ int Port_QuickSave_SavePractice(void) {
 }
 
 int Port_QuickSave_LoadPractice(void) {
+    if (UseCoopSnapshots())
+        return Port_CoopSnapshot_LoadPractice();
     if (Port_Config_GetConsoleParity())
         return 0;
     if (!sPracticeSlot.valid) {
@@ -610,10 +644,14 @@ int Port_QuickSave_LoadPractice(void) {
 }
 
 int Port_QuickSave_HasPractice(void) {
+    if (UseCoopSnapshots())
+        return Port_CoopSnapshot_HasPractice();
     return sPracticeSlot.valid ? 1 : 0;
 }
 
 u64 Port_QuickSave_SlotTimestamp(int slot) {
+    if (UseCoopSnapshots())
+        return Port_CoopSnapshot_SlotTimestamp(slot);
     if (slot < 0 || slot >= NUM_SLOTS)
         return 0;
     if (sSlots[slot].valid)
@@ -655,13 +693,16 @@ static void TakeAutoSnapshot(const char* reason) {
     if (sAutoNextSlot >= AUTO_SLOT_BASE + NUM_AUTO_SLOTS) {
         sAutoNextSlot = AUTO_SLOT_BASE;
     }
-    if (Port_QuickSave_SaveSlot(slot)) {
+    if (UseCoopSnapshots() ? Port_CoopSnapshot_AutoSave(slot) : Port_QuickSave_SaveSlot(slot)) {
         fprintf(stderr, "[autosave] saved to ring slot %d (%s)\n", slot, reason);
     }
 }
 
 void Port_QuickSave_AutoTick(void) {
-    if (QuickSaveReplayTestTick() || !sAutoEnabled)
+    if (UseCoopSnapshots()) {
+        if (!sAutoEnabled || !Port_CoopSnapshot_CanAutoSave())
+            return;
+    } else if (QuickSaveReplayTestTick() || !sAutoEnabled)
         return;
     const u64 now = SDL_GetTicks();
 

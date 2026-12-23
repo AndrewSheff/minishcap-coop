@@ -58,6 +58,17 @@ CarriedEntity* gPortCurCarriedEntity = &gPortCarriedEntities[0];
 UpdateContext gUpdateContext;
 void Port_RestorePlayerHitbox(void) {}
 
+/* v7 must stay on the original codec when co-op is off. */
+bool Port_Config_CoopP2JoinEnabled(void) { return false; }
+int Port_Coop_IsP2Active(void) { return 0; }
+int Port_CoopSnapshot_SaveSlot(int slot) { abort(); }
+int Port_CoopSnapshot_LoadSlot(int slot) { abort(); }
+int Port_CoopSnapshot_HasSlot(int slot) { abort(); }
+int Port_CoopSnapshot_SavePractice(void) { abort(); }
+int Port_CoopSnapshot_LoadPractice(void) { abort(); }
+int Port_CoopSnapshot_HasPractice(void) { abort(); }
+u64 Port_CoopSnapshot_SlotTimestamp(int slot) { abort(); }
+
 static void CheckFailedOverwrite(void) {
     assert(Port_QuickSave_SaveSlot(0));
     struct stat old;

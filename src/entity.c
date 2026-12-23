@@ -12,27 +12,19 @@
 #include "room.h"
 #include "script.h"
 
+#ifdef PC_PORT
+#include "port_entity_ctx.h"
+typedef PortManagerSlot Temp;
+PortManagerSlot gUnk_02033290[MAX_MANAGERS] __attribute__((aligned(8)));
+#else
 typedef struct Temp {
     void* prev;
     void* next;
-#ifdef PC_PORT
-    /*
-     * 64-bit: Must be large enough for the biggest manager struct.
-     * FightManagerHelper / EnemyInteractionManager have Entity* enemies[8]
-     * which makes them 120 bytes total (56 base + 64 pointer array).
-     * 120 − 16 (prev+next) = 104 = 0x68, rounded up to 0x70 for safety.
-     */
-    u8 _0[0x70];
-#else
     u8 _0[0x38];
-#endif
 } Temp;
+#endif
 
 #ifdef PC_PORT
-Temp gUnk_02033290[32] __attribute__((aligned(8)));
-#endif
-#ifdef PC_PORT
-#include "port_entity_ctx.h"
 #ifdef PC_PORT
 #include <stdio.h> /* fprintf for the entity-list cycle warning in GetEmptyEntity */
 
@@ -97,9 +89,8 @@ int Port_IsValidEntityAddr(const void* p) {
      * of the pool. Manifested as Temple of Droplets sunbeam never
      * appearing in room 0x21 (#75). */
     {
-        extern Temp gUnk_02033290[32];
         const uintptr_t mgrBase = (uintptr_t)(void*)&gUnk_02033290;
-        const uintptr_t mgrEnd = mgrBase + 32u * 128u;
+        const uintptr_t mgrEnd = mgrBase + sizeof(gUnk_02033290);
         if (a >= mgrBase && a < mgrEnd)
             return 1;
     }
@@ -347,7 +338,7 @@ void EraseAllEntities(void) {
     MemClear(&gPlayerEntity.base, 10880);
 #endif
 #ifdef PC_PORT
-    MemClear(&gUnk_02033290, 32 * sizeof(Temp)); /* 32 * 128 = 4096 on 64-bit */
+    MemClear(&gUnk_02033290, sizeof(gUnk_02033290));
 #else
     MemClear(&gUnk_02033290, 2048);
 #endif

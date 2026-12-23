@@ -24,6 +24,7 @@
 #ifdef PC_PORT
 #include "port_gba_mem.h"
 #include "port_softslots.h"
+#include "port_coop_snapshot.h"
 #include "rando/rando_runtime.h"
 #endif
 
@@ -91,6 +92,14 @@ void PauseMenu_Variant0(void) {
      * inside certain dungeons or with fresh/invalid save data). */
     gPauseMenuOptions.unk2[4] = (location != NULL) ? location->windcrestId : 0;
     gPauseMenuOptions.unk2[5] = sub_0801DB94();
+#ifdef PC_PORT
+    /* Rebuilding a snapshot uses the floor the player was viewing.
+     * A normal menu entry still opens at the player's current floor. */
+    int floor = Port_QuickSave_TakeDungeonFloor();
+    if (floor >= 0 && gPauseMenuOptions.screen == PauseMenuScreen_5 &&
+        floor < gDungeonFloorMetadatas[gArea.dungeon_idx].numFloors)
+        gPauseMenuOptions.unk2[5] = floor;
+#endif
     if (IsItemEquipped(ITEM_LANTERN_ON) != EQUIP_SLOT_NONE) {
         r1 = 0x10;
     } else {
@@ -1215,6 +1224,11 @@ void sub_080A5C9C(void) {
         }
         if (gMenu.field_0x3 != newChoice) {
             gMenu.field_0x3 = newChoice;
+#ifdef PC_PORT
+            /* The live cursor is cleared on menu init. Persist it now
+             * instead of waiting for the user to switch tabs. */
+            sub_080A51D4();
+#endif
             sub_080A5CFC(newChoice, &gMenu, newChoice);
             SoundReq(SFX_TEXTBOX_CHOICE);
         }

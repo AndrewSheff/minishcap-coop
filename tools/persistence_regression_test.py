@@ -3,7 +3,9 @@
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -11,12 +13,19 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def main():
     flags = ['-std=gnu11', '-DPC_PORT', '-I.', '-Iinclude', '-Iport',
-             '-Wno-multichar', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections']
+             '-Wno-multichar', '-ffunction-sections', '-fdata-sections',
+             '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections']
+    if shutil.which('pkg-config'):
+        sdl = subprocess.run(['pkg-config', '--cflags', 'sdl3'], capture_output=True, text=True)
+        if sdl.returncode == 0:
+            flags.extend(shlex.split(sdl.stdout))
     failed = False
     with tempfile.TemporaryDirectory(prefix='tmc-persistence-test-') as directory:
         tests = [('save_persistence', region, ['retail', 'legacy', 'legacy-beaten', 'backup', 'switch'])
                  for region in ('USA', 'EU', 'JP')]
-        tests += [('quicksave_entities', 'USA', ['restore']), ('softslot_ownership', 'USA', ['ownership'])]
+        tests += [('quicksave_entities', 'USA', ['restore']),
+                  ('coop_snapshots', 'USA', ['restore']),
+                  ('softslot_ownership', 'USA', ['ownership'])]
         for name, region, cases in tests:
             binary = Path(directory) / f'{name}-{region}'
             subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + flags + ['-D' + region] +
