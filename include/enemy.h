@@ -305,4 +305,8 @@ extern void (*const gUnk_080012C8[])(Entity*);
  */
 extern Entity* gEnemyTarget;
 
+#ifdef PC_PORT
+bool32 WaterDropPlayerSheltered(const Entity* player);
+#endif
+
 #endif // ENEMY_H

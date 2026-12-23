@@ -14,6 +14,9 @@
 #include "physics.h"
 #include "player.h"
 #include "save.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 typedef struct {
     Entity base;
@@ -64,7 +67,13 @@ void LikeLike_OnCollision(LikeLikeEntity* this) {
                 super->action = 7;
                 super->timer = 95;
                 super->subtimer = tmp;
+#ifdef PC_PORT
+                /* Block both players' bodies, but let the free partner's
+                 * weapons hit the Like Like and trigger the normal release. */
+                super->collisionMask &= Port_Coop_IsP2Active() ? 0xfe : 0xfc;
+#else
                 super->collisionMask &= 0xfc;
+#endif
                 this->prevSpritePriority = gPlayerEntity.base.spritePriority.b1;
             }
         }

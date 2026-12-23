@@ -14,6 +14,9 @@
 #include "player.h"
 #include "screen.h"
 #include "vram.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 void sub_0802A39C(Entity*);
 void sub_0802A334(Entity*);
@@ -81,10 +84,25 @@ void sub_0802A334(Entity* this) {
     UpdateSpriteForCollisionLayer(this);
 }
 
+bool32 WaterDropPlayerSheltered(const Entity* player) {
+    u32 x = (player->x.HALF.HI - gRoomControls.scroll_x + gScreen.bg1.xOffset) >> 3;
+    u32 y = (player->y.HALF.HI - gRoomControls.scroll_y + gScreen.bg1.yOffset - 10) >> 3;
+    return gBG3Buffer[(x & 0x1fU) + (y & 0x1fU) * 0x20 + 0x400] != 0;
+}
+
 void sub_0802A39C(Entity* this) {
-    u32 x = (gPlayerEntity.base.x.HALF.HI - gRoomControls.scroll_x + gScreen.bg1.xOffset) >> 3;
-    u32 y = (gPlayerEntity.base.y.HALF.HI - gRoomControls.scroll_y + gScreen.bg1.yOffset - 10) >> 3;
-    if (gBG3Buffer[(x & 0x1fU) + (y & 0x1fU) * 0x20 + 0x400]) {
+    bool32 sheltered = WaterDropPlayerSheltered(&gPlayerEntity.base);
+#ifdef PC_PORT
+    // Keep the drop active while either player is outside the leaf.
+    if (sheltered) {
+        int prev = Port_Coop_PushOtherPlayer();
+        if (prev >= 0) {
+            sheltered = WaterDropPlayerSheltered(&gPlayerEntity.base);
+            Port_Coop_PopPlayer(prev);
+        }
+    }
+#endif
+    if (sheltered) {
         COLLISION_OFF(this);
     } else {
         COLLISION_ON(this);

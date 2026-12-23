@@ -36,6 +36,9 @@ void SmokeParticle_Init(Entity* this) {
         ResolveCollisionLayer(this);
     }
     this->action = 1;
+#ifdef PC_PORT
+    this->subtimer = 0; /* shared damage already dealt by this explosion */
+#endif
     this->flags |= 0x80;
     this->collisionFlags = 0x13;
     this->health = 0xff;

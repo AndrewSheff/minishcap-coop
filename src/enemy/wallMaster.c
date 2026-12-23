@@ -12,6 +12,9 @@
 #include "screenTransitions.h"
 #include "room.h"
 #include "asm.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 typedef struct {
     /*0x00*/ Entity base;
@@ -192,6 +195,13 @@ void sub_0802A69C(WallMasterEntity* this) {
 void sub_0802A734(WallMasterEntity* this) {
     sub_0802A7D0(this);
     if (--super->timer == 0) {
+#ifdef PC_PORT
+        if (Port_Coop_RescueWallMasterVictim()) {
+            super->action = 4; /* finish the normal retreat */
+            super->spriteOffsetY = 0;
+            return;
+        }
+#endif
         SetInitializationPriority();
         DoExitTransition(gWallMasterScreenTransitions[gArea.dungeon_idx]);
     } else {

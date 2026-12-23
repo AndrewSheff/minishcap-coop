@@ -15,6 +15,7 @@
 
 #ifdef PC_PORT
 #include "port/port_generic_entity.h"
+#include "port_coop.h"
 #else
 #define GE_FIELD(ent, fname) (&((GenericEntity*)(ent))->fname)
 #endif
@@ -262,8 +263,18 @@ bool32 IsColliding(Entity* this, Entity* that) {
                     depth = this_d + ((Hitbox3D*)bb_that)->depth;
                 else
                     depth = this_d + 5;
-                if ((this->z.HALF.HI - that->z.HALF.HI) + depth <= depth * 2)
+                if ((this->z.HALF.HI - that->z.HALF.HI) + depth <= depth * 2) {
+#ifdef PC_PORT
+                    // A shared drop can overlap both sides of a leaf at once.
+                    if (this->kind == PLAYER && that->kind == ENEMY && that->id == WATER_DROP &&
+                        Port_Coop_IsP2Active() && WaterDropPlayerSheltered(this))
+                        return FALSE;
+                    if (that->kind == PLAYER && this->kind == ENEMY && this->id == WATER_DROP &&
+                        Port_Coop_IsP2Active() && WaterDropPlayerSheltered(that))
+                        return FALSE;
+#endif
                     return TRUE;
+                }
             }
         }
     }
@@ -281,6 +292,16 @@ s32 CalculateDamage(Entity* org, Entity* tgt) {
     s32 health;
 
     if (org->kind == PLAYER) {
+#ifdef PC_PORT
+        /* The blast expands across several frames and can even outlive
+         * a fairy revival. Keep both players' knockback, but charge one
+         * hit per explosion to a shared health bar. */
+        if (tgt->kind == OBJECT && tgt->id == SMOKE_PARTICLE && Port_Coop_UsesSharedHearts()) {
+            if (tgt->subtimer)
+                return org->health;
+            tgt->subtimer = 1;
+        }
+#endif
         damage = tgt->damage;
         switch (gSave.stats.charm) {
             case BOTTLE_CHARM_NAYRU:
@@ -398,31 +419,70 @@ CollisionResult sub_08017B1C(Entity* org, Entity* tgt, u32 direction, ColSetting
 CollisionResult sub_08017CBC(Entity* org, Entity* tgt, u32 direction, ColSettings* settings);
 CollisionResult sub_08017E88(Entity* org, Entity* tgt, u32 direction, ColSettings* settings);
 
+#ifdef PC_PORT
+/* The native collision loop dispatches through this table. Select the
+ * victim or item owner only for the handler, then restore the caller.
+ * Keep the ROM handler indices, including the duplicate no-op entry. */
+#define PLAYER_COLLISION(fn)                                                       \
+    static CollisionResult ForPlayer_##fn(Entity* a, Entity* b, u32 d, ColSettings* settings) { \
+        const int previous = Port_Coop_BeginCollision(a, b);                        \
+        CollisionResult result = fn(a, b, d, settings);                              \
+        Port_Coop_EndCollision(previous);                                            \
+        return result;                                                               \
+    }
+PLAYER_COLLISION(CollisionDefault)
+PLAYER_COLLISION(CollisionGroundItem)
+PLAYER_COLLISION(sub_08017B58)
+PLAYER_COLLISION(sub_08017EB0)
+PLAYER_COLLISION(sub_08017F3C)
+PLAYER_COLLISION(sub_08017F40)
+PLAYER_COLLISION(sub_0801802C)
+PLAYER_COLLISION(sub_08017DD4)
+PLAYER_COLLISION(sub_080180E8)
+PLAYER_COLLISION(CollisionFire)
+PLAYER_COLLISION(sub_08017C40)
+PLAYER_COLLISION(sub_08017D6C)
+PLAYER_COLLISION(sub_08017D28)
+PLAYER_COLLISION(sub_08018168)
+PLAYER_COLLISION(sub_08018228)
+PLAYER_COLLISION(sub_08018250)
+PLAYER_COLLISION(CollisionMazaalShrinkRay)
+PLAYER_COLLISION(sub_080182A8)
+PLAYER_COLLISION(sub_08017B1C)
+PLAYER_COLLISION(sub_08017CBC)
+PLAYER_COLLISION(sub_08017E88)
+#undef PLAYER_COLLISION
+#define HANDLER(fn) ForPlayer_##fn
+#else
+#define HANDLER(fn) fn
+#endif
+
 const CollisionHandler gCollisionHandlers[] = {
-    CollisionDefault,
+    HANDLER(CollisionDefault),
     CollisionNoOp,
     CollisionNoOp,
-    CollisionGroundItem,
-    sub_08017B58,
-    sub_08017EB0,
-    sub_08017F3C,
-    sub_08017F40,
-    sub_0801802C,
-    sub_08017DD4,
-    sub_080180E8,
-    CollisionFire,
-    sub_08017C40,
-    sub_08017D6C,
-    sub_08017D28,
-    sub_08018168,
-    sub_08018228,
-    sub_08018250,
-    CollisionMazaalShrinkRay,
-    sub_080182A8,
-    sub_08017B1C,
-    sub_08017CBC,
-    sub_08017E88,
+    HANDLER(CollisionGroundItem),
+    HANDLER(sub_08017B58),
+    HANDLER(sub_08017EB0),
+    HANDLER(sub_08017F3C),
+    HANDLER(sub_08017F40),
+    HANDLER(sub_0801802C),
+    HANDLER(sub_08017DD4),
+    HANDLER(sub_080180E8),
+    HANDLER(CollisionFire),
+    HANDLER(sub_08017C40),
+    HANDLER(sub_08017D6C),
+    HANDLER(sub_08017D28),
+    HANDLER(sub_08018168),
+    HANDLER(sub_08018228),
+    HANDLER(sub_08018250),
+    HANDLER(CollisionMazaalShrinkRay),
+    HANDLER(sub_080182A8),
+    HANDLER(sub_08017B1C),
+    HANDLER(sub_08017CBC),
+    HANDLER(sub_08017E88),
 };
+#undef HANDLER
 
 CollisionResult CollisionNoOp(Entity* org, Entity* tgt, u32 direction, ColSettings* settings) {
     return RESULT_NO_COLLISION;
@@ -433,6 +493,12 @@ CollisionResult CollisionNoOp(Entity* org, Entity* tgt, u32 direction, ColSettin
 CollisionResult CollisionGroundItem(Entity* org, Entity* tgt, u32 direction, ColSettings* settings) {
     COLLISION_OFF(tgt);
     tgt->contactFlags = org->hurtType | CONTACT_NOW;
+#ifdef PC_PORT
+    /* This handler bypasses the common contact writer. Keep the collector
+     * for the deferred ItemOnGround update, even if a sword that collected
+     * it has already been removed by then. */
+    tgt->contactedEntity = &gPlayerEntity.base;
+#endif
     /* ItemOnGround_PickUp is tri-state on PC (0 direct, 1 cutscene, 2 retry): only
      * a started cutscene may zero health, otherwise a failed allocation would
      * delete the pickup with its flag set and lose the item. */
@@ -615,6 +681,13 @@ CollisionResult sub_08017F3C(Entity* org, Entity* tgt, u32 direction, ColSetting
 CollisionResult sub_08017F40(Entity* org, Entity* tgt, u32 direction, ColSettings* settings) {
     if (tgt->confusedTime == 0) {
         if (org == &gPlayerEntity.base) {
+#ifdef PC_PORT
+            /* Ghini stays collidable for rescue attacks. A second body
+             * must not take over a grab and leave the first Link stuck. */
+            if (tgt->kind == ENEMY && tgt->id == GHINI && (tgt->action == 8 || tgt->action == 9) &&
+                Port_Coop_IsP2Active())
+                return RESULT_NO_COLLISION;
+#endif
             if (PlayerCanBeMoved() &&
                 (REGION_IS_EU ? (gPlayerState.flags & (PL_MINISH | PL_BUSY)) == 0
                               : (gPlayerState.flags & PL_MINISH) == 0) &&
@@ -706,6 +779,13 @@ CollisionResult sub_080180E8(Entity* org, Entity* tgt, u32 direction, ColSetting
 }
 
 CollisionResult sub_08018168(Entity* org, Entity* tgt, u32 direction, ColSettings* settings) {
+#ifdef PC_PORT
+    /* A broken Mazaal pillar spawns one carrier for the scripted exit.
+     * Only P1 can initiate that exit, even if both players overlap. */
+    if (tgt->kind == ENEMY && tgt->id == VAATI_PROJECTILE && tgt->type2 == 1 &&
+        org == &gPlayerEntity.base && Port_Coop_CurrentPlayer() == 1)
+        return RESULT_NO_COLLISION;
+#endif
     if (tgt->confusedTime == 0) {
         if (org == &gPlayerEntity.base) {
             if (PlayerCanBeMoved() &&

@@ -12,6 +12,9 @@
 #include "room.h"
 #include "player.h"
 #include "asm.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 typedef struct {
     /*0x00*/ Entity base;
@@ -164,6 +167,20 @@ void sub_0802CE68(WallMaster2Entity* this) {
 void sub_0802CEF4(WallMaster2Entity* this) {
     sub_0802CFD8(this);
     if (--super->timer == 0) {
+#ifdef PC_PORT
+        if (Port_Coop_RescueWallMasterVictim()) {
+            /* Resume the idle patrol with the usual post-chase delay. */
+            super->action = 1;
+            super->timer = 60;
+            super->speed = 0x60;
+            super->z.HALF.HI = -2;
+            super->spriteSettings.shadow = 2;
+            this->unk_7c = (Random() & 0x38) + 0x96;
+            COLLISION_ON(super);
+            InitializeAnimation(super, 0);
+            return;
+        }
+#endif
         SetInitializationPriority();
         DoExitTransition(gWallMasterScreenTransitions[gArea.dungeon_idx]);
     } else {
