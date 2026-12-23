@@ -11,6 +11,9 @@
 #include "room.h"
 #include "physics.h"
 #include "tiles.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 #include "port_generic_entity.h"
 
 typedef struct {
@@ -85,6 +88,9 @@ void PushableRock_Action1(PushableRockEntity* this) {
 
 void PushableRock_Action2(PushableRockEntity* this) {
     sub_0800445C(super);
+#ifdef PC_PORT
+    Port_Coop_CollideOtherPlayer(super);
+#endif
     super->speed = PushableRock_Speeds[super->frame & 0xf];
     LinearMoveUpdate(super);
     GetNextFrame(super);

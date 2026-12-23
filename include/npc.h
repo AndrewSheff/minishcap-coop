@@ -231,6 +231,9 @@ void Kid_Head(Entity*);
 void Kid_Fusion(Entity*);
 void Guard();
 void Guard_Head(Entity*);
+#ifdef PC_PORT
+bool32 GuardWithSpear_SeesPartnerSpin(Entity* guard);
+#endif
 void NPC9(Entity*);
 void Stamp(Entity*);
 void Maid(Entity*);

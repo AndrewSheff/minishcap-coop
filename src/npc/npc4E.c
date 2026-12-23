@@ -22,6 +22,7 @@
 #include "common.h"
 #include "script.h"
 #ifdef PC_PORT
+#include "port_coop.h"
 #include "port_entity_ctx.h"
 #include "port_scripts.h"
 #endif
@@ -220,6 +221,12 @@ void NPC4E_SaveEquippedItems(NPC4EEntity* this) {
 void NPC4E_RestoreEquippedItems(NPC4EEntity* this) {
     ForceEquipItem(NPC4E_GetItemWithSwordUpgraded(this->unk_68), EQUIP_SLOT_A);
     ForceEquipItem(NPC4E_GetItemWithSwordUpgraded(this->unk_69), EQUIP_SLOT_B);
+#ifdef PC_PORT
+    /* The pedestal script bypasses PutItemOnSlot. P2 may have a sword
+     * equipped even when P1 carries other items on both buttons. */
+    if (Port_Coop_IsP2Active())
+        Port_CoopItems_ApplyUpgrade(NPC4E_GetItemWithSwordUpgraded(ITEM_SMITH_SWORD));
+#endif
 }
 
 void sub_0806DC7C(void) {

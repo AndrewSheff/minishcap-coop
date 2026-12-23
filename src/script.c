@@ -940,6 +940,13 @@ void ScriptCommand_CheckPlayerInRegion2(Entity* entity, ScriptExecutionContext* 
     x = entity->x.HALF.HI - gRoomControls.origin_x;
     y = entity->y.HALF.HI - gRoomControls.origin_y;
     context->condition = CheckPlayerInRegion(x, y, width, height);
+#ifdef PC_PORT
+    /* Only the west guard's spin demonstration can be done by P2. Other
+     * story triggers still follow P1. */
+    if (!context->condition && gRoomControls.area == AREA_HYRULE_TOWN && entity->kind == NPC && entity->id == GUARD &&
+        width == 64 && height == 64)
+        context->condition = GuardWithSpear_SeesPartnerSpin(entity);
+#endif
     gActiveScriptInfo.flags |= 1;
 }
 

@@ -43,6 +43,7 @@ extern const u8 gEntityListLUT[];
 
 #ifdef PC_PORT
 #include "port_asset_loader.h"
+#include "port_coop.h"
 #include "port_gba_mem.h"
 #include "port_rom.h"
 #include <string.h>
@@ -329,6 +330,45 @@ void LoadMapData(MapDataDefinition* dataDefinition) {
 #endif
 }
 
+#ifdef PC_PORT
+static void QueueFurniturePush(void) {
+    gPlayerState.queued_action = PLAYER_PUSH;
+    /* The moving tile knows who pushed it. The furniture updates later
+     * as player one, even if it was player two who pushed. */
+    if (Port_Coop_IsP2Active())
+        SetPlayerControl(CONTROL_1);
+}
+
+/* The lever queues PLAYER_PUSH only after 60 consecutive tile presses.
+ * Bind it to the player who actually pressed the tile this frame. The
+ * large lever normalises both contacts to its outer tile before this call. */
+static void PressLever(u32 tile, u32 position) {
+    const u32 layer = gPlayerEntity.base.collisionLayer;
+    if (Port_Coop_IsP2Active()) {
+        const bool32 large = tile == SPECIAL_TILE_89;
+        const u32 id = large ? BIG_PUSHABLE_LEVER : PUSHABLE_LEVER;
+        for (int i = 0; i < MAX_ENTITIES; ++i) {
+            Entity* lever = &gEntities[i].base;
+            if (!lever->next || lever->kind != OBJECT || lever->id != id || lever->collisionLayer != layer)
+                continue;
+            /* The handle is above the pivot before the push and to the
+             * left afterwards. Its length is one or two tiles. */
+            const int span = large ? 32 : 16;
+            if (COORD_TO_TILE_OFFSET(lever, lever->type2 ? span : 0, lever->type2 ? 0 : span) != position)
+                continue;
+            if (Port_Coop_IsPlayer2Entity(lever) != Port_Coop_CurrentPlayer()) {
+                Port_Coop_OnInteract(lever);
+            }
+            break;
+        }
+    }
+    SetTile(tile, position, layer);
+}
+#else
+#define QueueFurniturePush() (gPlayerState.queued_action = PLAYER_PUSH)
+#define PressLever(tile, position) SetTile(tile, position, gPlayerEntity.base.collisionLayer)
+#endif
+
 // Has ifdefs for other variants
 u32 UpdatePlayerCollision(void) {
     u32 direction;
@@ -383,6 +423,14 @@ u32 UpdatePlayerCollision(void) {
             ptr1 = &gUnk_080B4490[index * 2];
             if (GetCollisionDataAtTilePos(COORD_TO_TILE_OFFSET(&gPlayerEntity.base, -ptr1[0], -ptr1[1]),
                                           gPlayerEntity.base.collisionLayer) == COLLISION_DATA_255) {
+#ifdef PC_PORT
+                /* Only P1 can initiate a room scroll. Unlike an area exit,
+                 * sub_0807BD14 changes the room immediately, before the
+                 * co-op layer can cancel a pending transition. Treat this
+                 * edge as blocked for P2, just as when carrying an item. */
+                if (Port_Coop_CurrentPlayer() != 0)
+                    return 3;
+#endif
                 if ((((gPlayerState.flags & (PL_FLAGS10000 | PL_FLAGS2)) != 0) ||
                      ((gPlayerState.sword_state & 0x10) != 0)) ||
                     ((DoApplicableTransition(gPlayerEntity.base.x.HALF.HI - gRoomControls.origin_x,
@@ -407,6 +455,21 @@ u32 UpdatePlayerCollision(void) {
     }
     animationState1 = gPlayerEntity.base.animationState;
     animationState2 = animationState1 & 0xff;
+
+#ifdef PC_PORT
+    {
+        /* Coop: minish portals are player 1's (both shrink together,
+         * port_coop.c); player 2 walks past them. Signs, small chests and
+         * keyed doors work for player 2 as for player 1. */
+        if (Port_Coop_CurrentPlayer() != 0) {
+            switch (direction) {
+                case ACT_TILE_61:
+                case SPECIAL_TILE_64 ... SPECIAL_TILE_72:
+                    return 0;
+            }
+        }
+    }
+#endif
 
     switch (direction) {
         case SPECIAL_TILE_0:
@@ -645,6 +708,10 @@ u32 UpdatePlayerCollision(void) {
             if (tmp3 < tmp2) {
                 return 0;
             }
+#ifdef PC_PORT
+            if (Port_Coop_BlockPending(position, gPlayerEntity.base.collisionLayer))
+                return 0;
+#endif
             pushedBlock = CreateObject(PUSHED_BLOCK, tmp2, 0);
             if (pushedBlock == NULL) {
                 return 0;
@@ -668,7 +735,7 @@ u32 UpdatePlayerCollision(void) {
                 } else {
                     gPlayerState.pushedObject = 0x90;
                 }
-                gPlayerState.queued_action = PLAYER_PUSH;
+                QueueFurniturePush();
                 gPlayerState.flags |= PL_BUSY;
                 gPlayerEntity.base.x.HALF.LO = 0;
                 gPlayerEntity.base.y.HALF.LO = 0;
@@ -687,7 +754,7 @@ u32 UpdatePlayerCollision(void) {
             } else {
                 gPlayerState.pushedObject = 0xa0;
             }
-            gPlayerState.queued_action = PLAYER_PUSH;
+            QueueFurniturePush();
             gPlayerState.flags |= PL_BUSY;
             gPlayerEntity.base.x.HALF.LO = 0;
             gPlayerEntity.base.y.HALF.LO = 0;
@@ -697,13 +764,13 @@ u32 UpdatePlayerCollision(void) {
             if (gPlayerState.field_0x35 != 0) {
                 return 0;
             }
-            SetTile(SPECIAL_TILE_84, position, gPlayerEntity.base.collisionLayer);
+            PressLever(SPECIAL_TILE_84, position);
             return 4;
         case SPECIAL_TILE_83:
             if (gPlayerState.field_0x35 != 6) {
                 return 0;
             }
-            SetTile(SPECIAL_TILE_84, position, gPlayerEntity.base.collisionLayer);
+            PressLever(SPECIAL_TILE_84, position);
             return 4;
         case SPECIAL_TILE_85:
             position--;
@@ -717,7 +784,7 @@ u32 UpdatePlayerCollision(void) {
             }
             for (index = 0; index < 3; index++) {
                 if ((gPlayerClones[index] != NULL) && (sub_0801A8D0(gPlayerClones[index], 0) == position)) {
-                    SetTile(SPECIAL_TILE_89, position, gPlayerEntity.base.collisionLayer);
+                    PressLever(SPECIAL_TILE_89, position);
                     return 4;
                 }
             }
@@ -734,7 +801,7 @@ u32 UpdatePlayerCollision(void) {
             }
             for (index = 0; index < 3; index++) {
                 if ((gPlayerClones[index] != NULL) && (sub_0801A8D0(gPlayerClones[index], 6) == position)) {
-                    SetTile(SPECIAL_TILE_89, position, gPlayerEntity.base.collisionLayer);
+                    PressLever(SPECIAL_TILE_89, position);
                     return 4;
                 }
             }
@@ -967,7 +1034,14 @@ u32 sub_0801A570(Entity* this, u32 param_2) {
             if ((index1 - 0x369) > 1) {
                 position = 0xffff;
             } else {
+#ifdef PC_PORT
+                /* Offset the tile first. Forming a pointer before the array is undefined. */
+                if (position < 0x40 || position >= ARRAY_COUNT(layer->collisionData))
+                    return 0xffff;
+                collisionData = layer->collisionData + (position - 0x40);
+#else
                 collisionData = layer->collisionData - 0x40 + position;
+#endif
                 for (index1 = 0; index1 < index2; index1++) {
                     if (collisionData[index1] != 0) {
                         position = 0xffff;
@@ -1069,7 +1143,14 @@ u32 sub_0801A570(Entity* this, u32 param_2) {
             if (!(index1 == 0x369) && !(index1 == 0x36c))
                 position = 0xffff;
             else {
+#ifdef PC_PORT
+                /* Offset the tile first. Forming a pointer before the array is undefined. */
+                if (position < 1 || position >= ARRAY_COUNT(layer->collisionData))
+                    return 0xffff;
+                collisionData = layer->collisionData + (position - 1);
+#else
                 collisionData = layer->collisionData - 1 + position;
+#endif
                 for (index1 = 0; index1 < index2; index1++) {
                     if (collisionData[index1 * 0x40] != 0) {
                         position = 0xffff;
@@ -1174,6 +1255,10 @@ bool32 sub_0801AA58(Entity* this, u32 param_2, u32 param_3) {
     if (((mapLayer->collisionData[param_2 + gUnk_080B4488[param_3 >> 3]] == 0) ||
          ((u8)(mapLayer->collisionData[param_2 + gUnk_080B4488[param_3 >> 3]] - 0x20) < 0x20))) {
 
+#ifdef PC_PORT
+        if (Port_Coop_BlockPending(param_2, this->collisionLayer))
+            return FALSE;
+#endif
         object = CreateObject(PUSHED_BLOCK, 0, 0);
         if (object != NULL) {
             object->direction = param_3;

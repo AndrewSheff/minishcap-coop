@@ -15,6 +15,20 @@
 #include "physics.h"
 #include "map.h"
 
+#ifdef PC_PORT
+#include "port_coop.h"
+
+/* In co-op it is the player moving the tile who resets their button
+ * edges. UpdatePlayerInput consumes CONTROL_1 on the next poll. The
+ * furniture must not clear an unrelated player's lock when it stops. */
+static void FurnitureControl(PlayerControlMode mode) {
+    if (!Port_Coop_IsP2Active())
+        SetPlayerControl(mode);
+}
+#else
+#define FurnitureControl SetPlayerControl
+#endif
+
 extern const s16 gUnk_080B4488[];
 
 extern void (*const PushableFurniture_Actions[])(PushableFurnitureEntity*);
@@ -161,7 +175,7 @@ void sub_0808FB68(PushableFurnitureEntity* this) {
         case SPECIAL_TILE_49:
             super->action = 2;
             super->direction = (((tileIndex - 0x30) & 1) << 4) | 8;
-            SetPlayerControl(CONTROL_1);
+            FurnitureControl(CONTROL_1);
             sub_0808FD44(this, 0);
             break;
         default:
@@ -171,7 +185,7 @@ void sub_0808FB68(PushableFurnitureEntity* this) {
                 case SPECIAL_TILE_49:
                     super->action = 2;
                     super->direction = (((tileIndex - 0x30) & 1) << 4) | 8;
-                    SetPlayerControl(CONTROL_1);
+                    FurnitureControl(CONTROL_1);
                     sub_0808FD44(this, 1);
                     break;
             }
@@ -185,7 +199,7 @@ void sub_0808FBFC(PushableFurnitureEntity* this) {
     if (tileIndex != SPECIAL_TILE_74) {
         super->action = 2;
         super->direction = ((tileIndex - 0x4bU) & 3) << 3;
-        SetPlayerControl(CONTROL_1);
+        FurnitureControl(CONTROL_1);
         sub_0808FD44(this, 0);
     }
 }
@@ -194,7 +208,7 @@ void PushableFurniture_Action2(PushableFurnitureEntity* this) {
     sub_0800445C(super);
     if (sub_0808FC5C(this)) {
         super->action = 1;
-        SetPlayerControl(CONTROL_ENABLED);
+        FurnitureControl(CONTROL_ENABLED);
     }
 }
 

@@ -24,9 +24,20 @@ typedef struct {
     /*0x68*/ Entity* ent1;
     /*0x6c*/ Entity* ent2;
     /*0x70*/ Entity* ent3;
+#if defined(PC_PORT) && (__SIZEOF_POINTER__ == 8)
+    /* The three native chest pointers reach GenericEntity.field_0x80.
+     * InitScriptForNPC clears both script halfwords at 0xa8 and 0xaa.
+     * Keep the round and prize in the gap before scriptContext. */
+    u32 scriptFields;
+#endif
     /*0x74*/ u16 unk74;
     /*0x76*/ u16 unk76;
 } PicolyteBottleEntity;
+
+#ifdef PC_PORT
+PORT_STATIC_ASSERT_OFFSET(PicolyteBottleEntity, unk74, 0x74, 0xac, "Chest game round overlaps script fields");
+PORT_STATIC_ASSERT_OFFSET(PicolyteBottleEntity, unk76, 0x76, 0xae, "Chest game prize overlaps script fields");
+#endif
 
 void sub_0806E014(PicolyteBottleEntity* this);
 void sub_0806E0DC(PicolyteBottleEntity* this);

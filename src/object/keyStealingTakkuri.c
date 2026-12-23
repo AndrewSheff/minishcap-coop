@@ -12,6 +12,9 @@
 #include "room.h"
 #include "physics.h"
 #include "player.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 typedef struct {
     /*0x00*/ Entity base;
@@ -305,8 +308,21 @@ void KeyStealingTakkuri_Type3_Init(KeyStealingTakkuriEntity* this) {
 
 void KeyStealingTakkuri_Type3_Action1(KeyStealingTakkuriEntity* this) {
     Entity* child;
+    u32 approach = sub_0809E2C4(this, super->type2);
 
-    switch (sub_0809E2C4(this, super->type2)) {
+#ifdef PC_PORT
+    /* A partner's dash can shake the key loose. Only P1 approaching on
+     * foot should scare the bird away, as P2 can be following a warp. */
+    if (approach != 1) {
+        int prev = Port_Coop_PushOtherPlayer();
+        if (prev >= 0) {
+            if (sub_0809E2C4(this, super->type2) == 1)
+                approach = 1;
+            Port_Coop_PopPlayer(prev);
+        }
+    }
+#endif
+    switch (approach) {
         case 1:
             super->action += 2;
             super->timer = 255;

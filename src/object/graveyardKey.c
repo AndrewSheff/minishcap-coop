@@ -15,6 +15,7 @@
 #include "sound.h"
 #include "scroll.h"
 #ifdef PC_PORT
+#include "port_coop.h"
 #include "rando/rando_keymap.h"
 #include <stdbool.h>
 extern bool Rando_OverrideLocationKey(u32 location_key, u8* type, u8* subtype);
@@ -200,7 +201,24 @@ void GraveyardKey_Action3(Entity* this, const struct_gUnk_08123FB0* param_2) {
 
     if (gPlayerState.flags & PL_MINISH) {
         sub_0800445C(this);
-    } else {
+    }
+#ifdef PC_PORT
+    else if (param_2->type == ITEM_QST_GRAVEYARD_KEY && Port_Coop_IsP2Active()) {
+        /* Prefer P1 on a tie. Use the actual collector for both halves of
+         * the animation, and keep the key if either allocation fails. */
+        int prev = -1;
+        bool32 touching = IsCollidingPlayer(this);
+        if (!touching) {
+            prev = Port_Coop_PushOtherPlayer();
+            touching = prev >= 0 && !(gPlayerState.flags & PL_MINISH) && IsCollidingPlayer(this);
+        }
+        bool32 awarded = touching && CreateItemEntityWithFlag(param_2->type, this->type2, 0, param_2->flag);
+        Port_Coop_PopPlayer(prev);
+        if (awarded)
+            DeleteThisEntity();
+    }
+#endif
+    else {
         if (IsCollidingPlayer(this)) {
             u8 item = param_2->type;
             u8 subtype = this->type2;

@@ -252,11 +252,23 @@ void LockedDoor_Action7(LockedDoorEntity* this) {
 }
 
 void LockedDoor_Action8(LockedDoorEntity* this) {
+#ifdef PC_PORT
+    const bool32 alreadyOpen = CheckFlags(LD_FLAG(this));
+    if (super->interactType == INTERACTION_NONE && !alreadyOpen)
+        return;
+#else
     if (super->interactType == INTERACTION_NONE && !CheckFlags(LD_FLAG(this)))
         return;
+#endif
     super->action = 1;
     super->timer = 20;
     sub_08083658(this);
+#ifdef PC_PORT
+    /* Both ends of a passage can be loaded together (Cave of Flames).
+     * Animate both, but spend a key only when the shared flag changes. */
+    if (alreadyOpen)
+        return;
+#endif
     SetFlag(LD_FLAG(this));
     ModDungeonKeys(-1);
 }

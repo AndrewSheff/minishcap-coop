@@ -17,6 +17,9 @@
 #include "script.h"
 #include "save.h"
 #include "message.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 typedef struct {
     /*0x00*/ Entity base;
@@ -266,12 +269,28 @@ void sub_08064428(GuardWithSpearEntity* this) {
     ShowNPCDialogue(super, pDialog);
 }
 
+#ifdef PC_PORT
+/* script_GuardWest checks a 64-pixel radius before testing the move.
+ * Require an actual spin, not a previous one still in lastSwordMove. */
+bool32 GuardWithSpear_SeesPartnerSpin(Entity* guard) {
+    int prev = Port_Coop_PushOtherPlayer();
+    if (prev < 0)
+        return FALSE;
+    bool32 shown = gPlayerState.framestate == PL_STATE_SWORD && (gPlayerState.sword_state & 0x40) &&
+                   gPlayerState.lastSwordMove == SWORD_MOVE_SPIN &&
+                   CheckPlayerInRegion(guard->x.HALF.HI - gRoomControls.origin_x,
+                                       guard->y.HALF.HI - gRoomControls.origin_y, 64, 64);
+    Port_Coop_PopPlayer(prev);
+    return shown;
+}
+#endif
+
 void GuardWithSpear_CheckSwordMoveSpin(Entity* this, ScriptExecutionContext* context) {
-    if (gPlayerState.lastSwordMove == SWORD_MOVE_SPIN) {
-        context->condition = 1;
-    } else {
-        context->condition = 0;
-    }
+    context->condition = gPlayerState.lastSwordMove == SWORD_MOVE_SPIN;
+#ifdef PC_PORT
+    if (!context->condition)
+        context->condition = GuardWithSpear_SeesPartnerSpin(this);
+#endif
 }
 
 void GuardWithSpear_ResetLastSwordMoveIfNotInSwordState(void) {

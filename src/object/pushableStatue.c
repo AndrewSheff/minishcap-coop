@@ -14,6 +14,9 @@
 #include "physics.h"
 #include "player.h"
 #include "tiles.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 #include "vram.h"
 
 typedef struct {
@@ -234,6 +237,9 @@ bool32 sub_080895C0(PushableStatueEntity* this) {
         super->timer = 60;
     }
     sub_0800445C(super);
+#ifdef PC_PORT
+    Port_Coop_CollideOtherPlayer(super);
+#endif
     return FALSE;
 }
 

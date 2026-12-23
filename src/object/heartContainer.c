@@ -13,8 +13,7 @@
 #include "scroll.h"
 #ifdef PC_PORT
 #include "room.h"
-#endif
-#ifdef PC_PORT
+#include "port_coop.h"
 #include <stdbool.h>
 extern bool Rando_OverrideLocationKey(u32 location_key, u8* type, u8* subtype);
 #endif
@@ -81,21 +80,36 @@ static void HeartContainer_Action2(HeartContainerEntity* this) {
 
 static void HeartContainer_Action3(HeartContainerEntity* this) {
     sub_08080CB4(super);
-    if (!(gPlayerState.flags & PL_MINISH) && IsCollidingPlayer(super)) {
-        u8 item = ITEM_HEART_CONTAINER;
-        u8 subtype = 0;
-        SetFlag(this->flag);
 #ifdef PC_PORT
-        /* Randomizer: boss heart containers are .logic locations
-         * (Deepwood/CoF/Fortress/Droplets/Palace _BossItem). Key by the
-         * container's room-local persistence flag, same namespace as
-         * itemOnGround pickups. */
-        {
-            u32 key = ((u32)gRoomControls.area << 16) | ((u32)gRoomControls.room << 8) | (this->flag & 0xff);
-            (void)Rando_OverrideLocationKey(key, &item, &subtype);
+    /* Try P1 first, then use P2's context for both item-get entities. */
+    int prev = -1;
+    if ((gPlayerState.flags & PL_MINISH) || !IsCollidingPlayer(super)) {
+        prev = Port_Coop_PushOtherPlayer();
+        if (prev < 0)
+            return;
+        if ((gPlayerState.flags & PL_MINISH) || !IsCollidingPlayer(super)) {
+            Port_Coop_PopPlayer(prev);
+            return;
         }
-#endif
-        CreateItemEntity(item, subtype, 0);
-        DeleteThisEntity();
     }
+#else
+    if ((gPlayerState.flags & PL_MINISH) || !IsCollidingPlayer(super))
+        return;
+#endif
+    u8 item = ITEM_HEART_CONTAINER;
+    u8 subtype = 0;
+#ifdef PC_PORT
+    /* Keep the same room-local location key for randomized rewards. */
+    u32 key = ((u32)gRoomControls.area << 16) | ((u32)gRoomControls.room << 8) | (this->flag & 0xff);
+    (void)Rando_OverrideLocationKey(key, &item, &subtype);
+    /* Commit the flag after GiveItem. Retry if the aux pool is full. */
+    bool32 awarded = CreateItemEntityWithFlag(item, subtype, 0, this->flag);
+    Port_Coop_PopPlayer(prev);
+    if (!awarded)
+        return;
+#else
+    SetFlag(this->flag);
+    CreateItemEntity(item, subtype, 0);
+#endif
+    DeleteThisEntity();
 }

@@ -16,6 +16,9 @@
 #include "player.h"
 #include "tiles.h"
 #include "common.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 typedef struct {
     /*0x00*/ Entity base;
@@ -113,8 +116,17 @@ void BossDoor_Action3(BossDoorEntity* this) {
     LinearMoveUpdate(super);
     if (--super->timer == 0) {
         if (super->type < 4) {
-            sub_08078AC0(0x40, 0, 1);
-            gPlayerEntity.base.direction = super->type << 3;
+#ifdef PC_PORT
+            /* Only P1 can change rooms. End P2's interaction in place
+             * instead of walking through the wall for 64 frames. */
+            if (Port_Coop_CurrentPlayer() == 1) {
+                sub_08078AC0(0, 1, 0);
+            } else
+#endif
+            {
+                sub_08078AC0(0x40, 0, 1);
+                gPlayerEntity.base.direction = super->type << 3;
+            }
         }
         DeleteThisEntity();
     }

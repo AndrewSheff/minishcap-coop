@@ -13,6 +13,9 @@
 #include "player.h"
 #include "tiles.h"
 #include "vram.h"
+#ifdef PC_PORT
+#include "port_coop.h"
+#endif
 
 typedef struct {
     /*0x00*/ Entity base;
@@ -97,6 +100,9 @@ void BlockPushed_Init(BlockPushedEntity* this) {
 void BlockPushed_Action1(BlockPushedEntity* this) {
     LinearMoveUpdate(super);
     sub_0800445C(super);
+#ifdef PC_PORT
+    Port_Coop_CollideOtherPlayer(super);
+#endif
     if (--super->timer == 0) {
         sub_080830B8(this);
     }

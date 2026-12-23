@@ -17,6 +17,7 @@
 #include "map.h"
 #ifdef PC_PORT
 #include <stdio.h>
+#include "port_coop.h"
 #include "port/port_generic_entity.h"
 #endif
 
@@ -286,11 +287,38 @@ bool32 sub_08081D28(ButtonEntity* this) {
 extern Entity* gPlayerClones[3];
 u32 sub_08081E0C(Entity*);
 
+#ifdef PC_PORT
+static Entity* Button_FindPresser(Entity* button) {
+    if (sub_08081E0C(button)) {
+        return (gPlayerState.flags & (PL_CAPTURED | PL_MINISH)) ? NULL : &gPlayerEntity.base;
+    }
+    if (gPlayerState.flags & PL_CLONING) {
+        for (u32 i = 0; i < 3; i++) {
+            Entity* clone = gPlayerClones[i];
+            if (clone != NULL && EntityInRectRadius(button, clone, 5, 6)) {
+                return clone;
+            }
+        }
+    }
+    return NULL;
+}
+#endif
+
 Entity* sub_08081D74(ButtonEntity* this) {
     Entity* ent;
     if (GetCollisionDataAtTilePos(BTN_TILEPOS(this), super->collisionLayer) == COLLISION_DATA_15) {
         return NULL;
     }
+#ifdef PC_PORT
+    ent = Button_FindPresser(super);
+    if (ent == NULL) {
+        const int prev = Port_Coop_PushOtherPlayer();
+        if (prev >= 0) {
+            ent = Button_FindPresser(super);
+            Port_Coop_PopPlayer(prev);
+        }
+    }
+#else
     ent = 0;
     if (sub_08081E0C(super)) {
         if ((gPlayerState.flags & PL_CAPTURED) == 0 && (gPlayerState.flags & PL_MINISH) == 0) {
@@ -312,6 +340,7 @@ Entity* sub_08081D74(ButtonEntity* this) {
             }
         }
     }
+#endif
     super->child = ent;
     return ent;
 }
@@ -432,8 +461,20 @@ bool32 sub_08081F7C(ButtonEntity* this, u32 tileType) {
 void sub_08081FF8(Entity* this) {
     u32 direction;
     u32 i;
+#ifdef PC_PORT
+    /* Centre the player who pressed the button and move their clones too. */
+    int prev = -1;
+    if (this->child != &gPlayerEntity.base) {
+        prev = Port_Coop_PushOtherPlayer();
+        if (prev < 0 || this->child != &gPlayerEntity.base) {
+            Port_Coop_PopPlayer(prev);
+            return;
+        }
+    }
+#else
     if (this->child != &gPlayerEntity.base)
         return;
+#endif
     direction = GetFacingDirection(this->child, this);
     sub_080044AE(this->child, 0x200, direction);
     for (i = 0; i < 3; i++) {
@@ -453,4 +494,7 @@ void sub_08081FF8(Entity* this) {
             sub_080044AE(gPlayerClones[i], 0x200, direction);
         }
     }
+#ifdef PC_PORT
+    Port_Coop_PopPlayer(prev);
+#endif
 }
