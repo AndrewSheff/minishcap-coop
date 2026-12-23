@@ -13,6 +13,7 @@
  * few frames while still rolling (covers edge timing / late detection).
  */
 
+#include "port_coop.h"
 #include "port_roll_attack_macro.h"
 #include "port_runtime_config.h"
 
@@ -41,6 +42,7 @@ static int sPulseFrames = 0;
 static bool sSwordOverride = false;
 static bool sBPulseHigh = false;
 static bool sBFired = false;
+static bool sWaitRelease = false;
 static u8 sAttackStatusBaseline = 0;
 static u32 sFlagsBaseline = 0;
 
@@ -93,7 +95,7 @@ static uint16_t ResolveDirectionMask(void) {
     }
 
     const float dz = Port_Config_GetAnalogDeadzone();
-    if ((sx * sx + sy * sy) < dz * dz) {
+    if ((sx * sx + sy * sy) <= dz * dz) {
         return 0;
     }
 
@@ -152,6 +154,13 @@ static void FinishMacro(void) {
     sPulseFrames = 0;
 }
 
+void Port_RollAttackMacro_Cancel(void) {
+    FinishMacro();
+    /* Axis bindings can generate repeated events without returning to
+     * neutral. A shortcut held across a menu must not start a new roll. */
+    sWaitRelease = Port_Config_InputPressed(PORT_INPUT_ROLL_ATTACK);
+}
+
 static void InjectBPress(uint16_t* keyinput) {
     *keyinput &= ~B_BUTTON;
     sSwordOverride = true;
@@ -178,6 +187,11 @@ static bool MacroAttackLanded(void) {
 void Port_RollAttackMacro_Tick(uint16_t* keyinput) {
     if (!keyinput) {
         return;
+    }
+    if (sWaitRelease) {
+        sWaitRelease = Port_Config_InputPressed(PORT_INPUT_ROLL_ATTACK);
+        if (sWaitRelease)
+            return;
     }
 
     if (!Port_Config_GetRollAttackMacroEnabled()) {
@@ -306,10 +320,20 @@ void Port_RollAttackMacro_Tick(uint16_t* keyinput) {
 }
 
 bool Port_RollAttackMacro_IsBHeld(void) {
+    {
+        /* Player 1's feature: coop player 2 uses its own B item. */
+        if (Port_Coop_CurrentPlayer() != 0)
+            return false;
+    }
     return sSwordOverride;
 }
 
 uint8_t Port_RollAttackMacro_GetEffectiveBItem(uint8_t saved) {
+    {
+        /* Player 1's feature: coop player 2 uses its own B item. */
+        if (Port_Coop_CurrentPlayer() != 0)
+            return saved;
+    }
     if (!sSwordOverride) {
         return saved;
     }

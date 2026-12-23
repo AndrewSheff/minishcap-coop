@@ -182,6 +182,12 @@ nearest-raw → xBRZ 4× (linear, smooth) → xBRZ 4× (nearest, sharp) → line
 The window title shows the running port version — please include it when
 filing issues.
 
+### Optional local co-op
+
+In **F8 → Co-op**, enable **Allow player 2**. During gameplay, use the
+second controller or press **I**, **J**, **K** or **L** on the keyboard to
+join. See [local co-op controls and save files](docs/local-coop.md).
+
 ## Renderer & shaders
 
 The default renderer is the vendored software PPU (`port/ppu`) presented through

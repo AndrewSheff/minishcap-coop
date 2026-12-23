@@ -174,6 +174,10 @@ static bool32 sub_0808E950(void) {
         case 5:
         case 6:
         case 7:
+#ifdef PC_PORT
+            if (gFileSelectState.unk6 >= NUM_SAVE_SLOTS)
+                break; /* language row */
+#endif
             result = gFileSelectState.saveStatus[gFileSelectState.unk6] == 1;
             break;
     }

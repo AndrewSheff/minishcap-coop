@@ -19,6 +19,8 @@ extern "C" {
 /* Called once per frame from Port_UpdateInput after real inputs are read.
  * May override KEYINPUT bits for R / B / direction during the sequence. */
 void Port_RollAttackMacro_Tick(uint16_t* keyinput);
+/* Cancel any pending roll and virtual sword before handing input to a menu. */
+void Port_RollAttackMacro_Cancel(void);
 
 /* True on frames where the macro is injecting a sword press through B. */
 bool Port_RollAttackMacro_IsBHeld(void);

@@ -1,4 +1,5 @@
 #include "port_runtime_config.h"
+#include "port_coop.h"
 #include "port_reborn.h"
 #include "port_touch_controls.h"
 
@@ -131,8 +132,7 @@ const std::array<Def, PORT_INPUT_COUNT> kDefaults = { {
 /* Coop player 2 keyboard defaults (GBA buttons; SELECT stays with player 1,
  * who owns dialogue). I/J/K/L move, U = B (sword), O = A, H = R, Y = L,
  * N = Start (player 2's pause menu). P is avoided: it is the practice-mode
- * pause key. A
- * second gamepad (see p2_gamepad) uses player 1's pad bindings. */
+ * pause key. A second gamepad (see p2_gamepad) uses player 1's pad bindings. */
 const std::array<Def, 9> kP2Defaults = { {
     { PORT_INPUT_START, "start", { "SDLK:0x0000006e" } },
     { PORT_INPUT_A, "a", { "SDLK:0x0000006f" } },
@@ -372,8 +372,10 @@ GamepadState* FindPad(SDL_JoystickID id) {
     return nullptr;
 }
 
+/* A change of join policy takes effect on the next file load for an
+ * existing pair. */
 bool P2InputEnabled() {
-    return Port_Config_CoopP2JoinEnabled();
+    return Port_Config_CoopP2JoinEnabled() || Port_Coop_IsP2Active();
 }
 
 /* In 360 mode the analog bridge owns left-stick directions. Stamping
@@ -1838,7 +1840,7 @@ extern "C" bool Port_Config_CoopSharedHearts(void) {
 }
 
 extern "C" void Port_Config_SetCoopSharedHearts(bool on) {
-    if (sCoopSharedHearts == on)
+    if (Port_Coop_IsP2Active() || sCoopSharedHearts == on)
         return;
     sCoopSharedHearts = on;
     sConfigJson["coop_shared_hearts"] = on;

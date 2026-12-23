@@ -1,91 +1,129 @@
-/*
- * port/port_analog_movement.c — 360° left-stick movement bridge.
- *
- * The GBA has a 4-bit D-pad. The TMC engine reads those bits and snaps
- * the player to one of 8 directions via gUnk_08109202[]. But the
- * underlying `gPlayerState.direction` field is a 5-bit value (0..31, ~
- * 11.25° each), and the engine's movement / animation lookup tables
- * have valid entries for every one of those 32 slots — they're just
- * never reached because the 8 D-pad combinations map to the 8 cardinals
- * (values 0, 4, 8, 12, 16, 20, 24, 28).
- *
- * This file feeds the engine the intermediate directions by reading the
- * raw left-stick angle from SDL, snapping to one of the 32 slots, and
- * overwriting `direction` plus the INPUT_LEFT/RIGHT/UP/DOWN bits so the
- * "is moving" downstream checks (`heldInput & INPUT_ANY_DIRECTION`) all
- * fire correctly.
- *
- * Gated behind REBORN_FEAT_ANALOG_360_MOVEMENT so users who prefer the
- * stock 8-direction feel can keep it.
- */
-
+/* Each player's left stick has a 32-way walking direction. The engine
+ * supplies the velocity from that direction, at normal walking speed.
+ * Menus read GBA button masks instead and need a single cardinal direction. */
 #include "global.h"
+#include "game.h"
+#include "main.h"
+#include "message.h"
 #include "player.h"
+#include "port_analog_movement.h"
+#include "port_coop.h"
 #include "port_reborn.h"
 #include "port_runtime_config.h"
 
 #include <math.h>
-#include <stdbool.h>
 
-/* Stick magnitudes below the deadzone don't trigger movement — the stock
- * D-pad input remains authoritative. The threshold is user-configurable
- * (Port_Config_GetAnalogDeadzone, default 0.30 ~= 30%, range [0..0.95]) so a
- * worn or drifty stick can be tuned without rebuilding; ~30% lets most users
- * rest a thumb on the stick without phantom walking. */
+typedef enum { WALK, MENU_P1, MENU_P2, DIALOGUE } StickMode;
 
-/* C11 doesn't guarantee M_PI without a feature-test macro and we'd
- * rather not pull _GNU_SOURCE into a leaf file. */
-static const float kPi = 3.14159265358979323846f;
+typedef struct {
+    u32 device;
+    bool ready;
+    StickMode mode;
+    bool walking;
+    u8 direction;
+    u16 buttons;
+} PlayerStick;
+
+static PlayerStick sSticks[2];
+
+static u16 MenuButton(float x, float y, u16 previous) {
+    /* Keep a diagonal near 45 degrees from jumping between two rows
+     * and columns as the stick jitters around the dividing line. */
+    float ax = fabsf(x), ay = fabsf(y);
+    if (previous & (DPAD_LEFT | DPAD_RIGHT))
+        ax *= 1.25f;
+    if (previous & (DPAD_UP | DPAD_DOWN))
+        ay *= 1.25f;
+    if (ax > ay)
+        return x > 0 ? DPAD_RIGHT : DPAD_LEFT;
+    return y > 0 ? DPAD_DOWN : DPAD_UP;
+}
+
+void Port_AnalogMovement_Poll(bool masked) {
+    StickMode mode = WALK;
+    if (Port_CoopItems_MenuIsP2() || Port_Coop_MenuOwnedByP2()) {
+        mode = MENU_P2;
+        /* The ownership flag survives until FrameTick on return to play.
+         * A held cursor direction must not become a one-frame walk. */
+        if (gMain.task == TASK_GAME && gMain.state == GAMETASK_MAIN && gMain.substate == GAMEMAIN_UPDATE)
+            masked = true;
+    } else if (gMessage.state & MESSAGE_ACTIVE)
+        mode = DIALOGUE;
+    else if (gMain.task != TASK_GAME || gMain.substate == GAMEMAIN_SUBTASK)
+        mode = MENU_P1;
+    const bool enabled = !masked && Port_Reborn_IsEnabled(REBORN_FEAT_ANALOG_360_MOVEMENT);
+    const float dz = Port_Config_GetAnalogDeadzone();
+    for (unsigned i = 0; i < 2; ++i) {
+        PlayerStick* stick = &sSticks[i];
+        float x, y;
+        const u32 device = enabled ? Port_Config_GetPlayerStick(i, &x, &y) : 0;
+        const u16 previous = stick->buttons;
+        stick->buttons = 0;
+        stick->walking = false;
+        /* Never inherit a held tilt from a previous controller, an ImGui
+         * overlay or an in-game menu. This does not block the other player
+         * or either player's keyboard / D-pad while waiting for neutral. */
+        if (!device || stick->device != device || stick->mode != mode) {
+            stick->device = device;
+            stick->mode = mode;
+            stick->ready = false;
+        }
+        if (!device)
+            continue;
+        const float magSq = x * x + y * y;
+        if (magSq <= dz * dz) {
+            stick->ready = true;
+            continue;
+        }
+        if (!stick->ready)
+            continue;
+        const bool joining = i == 1 && !Port_Coop_IsP2Active();
+        if (joining) {
+            /* A deliberate tilt from rest can join during gameplay. Don't
+             * queue it through file select, a cutscene or a room load. */
+            if (mode != WALK || gMain.state != GAMETASK_MAIN ||
+                (gMain.substate != GAMEMAIN_UPDATE && gMain.substate != GAMEMAIN_BARRELUPDATE) ||
+                gPlayerState.controlMode != CONTROL_ENABLED || gPlayerState.playerInput.playerMacro) {
+                stick->ready = false;
+                continue;
+            }
+            if (magSq < 0.5f * 0.5f)
+                continue;
+            stick->buttons = MenuButton(x, y, 0);
+        }
+        if (mode != WALK) {
+            if ((mode == MENU_P1 && i != 0) || (mode == MENU_P2 && i != 1))
+                continue;
+            /* Hysteresis keeps a held direction from producing fresh
+             * presses near the menu threshold. Respect larger deadzones. */
+            const float threshold = previous ? 0.4f : 0.5f;
+            if (magSq >= threshold * threshold)
+                stick->buttons = MenuButton(x, y, previous);
+            continue;
+        }
+        /* 0 is up, 8 is right. SDL positive Y points down the screen. */
+        const float pi = 3.14159265358979323846f;
+        const float angle = atan2f(x, -y);
+        stick->direction = (u8)((int)lroundf(angle * (16.0f / pi)) & 31);
+        stick->walking = true;
+    }
+}
+
+u16 Port_AnalogMovement_Buttons(unsigned player) {
+    return player < 2 ? sSticks[player].buttons : 0;
+}
 
 bool Port_AnalogMovement_Apply(u32* heldInputOut, u32* directionOut) {
-    if (!Port_Reborn_IsEnabled(REBORN_FEAT_ANALOG_360_MOVEMENT)) {
+    const PlayerStick* stick = &sSticks[Port_Coop_CurrentPlayer()];
+    if (!stick->walking)
         return false;
-    }
-
-    float sx = 0.0f, sy = 0.0f;
-    if (!Port_Config_GetLeftStick(&sx, &sy)) {
-        return false;
-    }
-    const float magSq = sx * sx + sy * sy;
-    float dz = Port_Config_GetAnalogDeadzone();
-    if (dz < 0.0f) dz = 0.0f;
-    if (dz > 0.95f) dz = 0.95f;
-    if (magSq < dz * dz) {
-        return false;
-    }
-
-    /* TMC's "direction 0 = up", clockwise (4 = upper-right, 8 = right,
-     * 12 = lower-right, ...). SDL gives +x = right, +y = down. The
-     * atan2 below gives 0 at the +y axis (down) increasing clockwise
-     * via +x (right), matching the engine's quadrant scheme once we
-     * subtract 8 (90°) to put 0 at the top of the screen. */
-    float angle = atan2f(sx, -sy); /* 0 = up, +π/2 = right */
-    if (angle < 0.0f) angle += 2.0f * kPi;
-    const int dir32 = ((int)((angle * 32.0f) / (2.0f * kPi) + 0.5f)) & 31;
-
-    /* Also set the cardinal direction bits whose component matches the
-     * stick. The engine's downstream `heldInput & INPUT_ANY_DIRECTION`
-     * checks just need *any* direction bit set; we set the dominant
-     * axis (and the secondary when diagonal) so the existing logic
-     * sees a sane "user is pressing a direction" state. */
-    u32 held = *heldInputOut & ~INPUT_ANY_DIRECTION;
-    if (sx >  0.35f) held |= INPUT_RIGHT;
-    if (sx < -0.35f) held |= INPUT_LEFT;
-    if (sy < -0.35f) held |= INPUT_UP;
-    if (sy >  0.35f) held |= INPUT_DOWN;
-    if ((held & INPUT_ANY_DIRECTION) == 0) {
-        /* Magnitude was past the deadzone but neither axis component
-         * was strong enough to assert a cardinal — happens at very
-         * narrow off-axis tilts. Fall back to the dominant component
-         * so the engine sees *some* direction held. */
-        if (fabsf(sx) >= fabsf(sy)) {
-            held |= (sx >= 0.0f) ? INPUT_RIGHT : INPUT_LEFT;
-        } else {
-            held |= (sy >= 0.0f) ? INPUT_DOWN : INPUT_UP;
-        }
-    }
-
-    *heldInputOut = held;
-    *directionOut = (u32)dir32;
+    /* Direction bits for actions such as rolling must agree with the
+     * walking angle even at small radii. Preserve attack and item bits. */
+    static const u32 kDpad[8] = {
+        INPUT_UP, INPUT_UP | INPUT_RIGHT, INPUT_RIGHT, INPUT_DOWN | INPUT_RIGHT,
+        INPUT_DOWN, INPUT_DOWN | INPUT_LEFT, INPUT_LEFT, INPUT_UP | INPUT_LEFT,
+    };
+    *heldInputOut = (*heldInputOut & ~INPUT_ANY_DIRECTION) | kDpad[((stick->direction + 2) / 4) & 7];
+    *directionOut = stick->direction;
     return true;
 }

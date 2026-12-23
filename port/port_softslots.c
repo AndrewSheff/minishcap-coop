@@ -28,7 +28,9 @@
  * Survives across runs but is unrelated to the EEPROM save.
  */
 
+#include "port_coop.h"
 #include "port_softslots.h"
+#include "port_save.h"
 #include "port_runtime_config.h"
 
 #include <SDL3/SDL.h>
@@ -55,6 +57,8 @@ static const char SOFTSLOT_MAGIC[6] = { 'T', 'M', 'C', 'S', 'S', '1' };
 
 static uint8_t sAssignments[PORT_SOFTSLOT_COUNT];
 static int sActiveSlot = -1;
+static bool sPrevHeld[PORT_SOFTSLOT_COUNT];
+static bool sWaitRelease[PORT_SOFTSLOT_COUNT];
 static bool sLoaded = false;
 
 
@@ -74,15 +78,25 @@ void Port_SoftSlots_Init(void) {
     sLoaded = true;
 }
 
+void Port_SoftSlots_Suspend(void) {
+    sActiveSlot = -1;
+    for (int i = 0; i < PORT_SOFTSLOT_COUNT; i++) {
+        sPrevHeld[i] = false;
+        sWaitRelease[i] = Port_Config_SoftSlotPressed(i);
+    }
+}
+
 void Port_SoftSlots_Update(void) {
     Port_SoftSlots_Init();
 
-    static bool sPrevHeld[PORT_SOFTSLOT_COUNT] = { false, false, false, false };
     bool nowHeld[PORT_SOFTSLOT_COUNT];
     int newlyPressed = -1;
 
     for (int i = 0; i < PORT_SOFTSLOT_COUNT; i++) {
-        nowHeld[i] = Port_Config_SoftSlotPressed(i) && Port_SoftSlots_GetAssignment(i) != 0;
+        const bool pressed = Port_Config_SoftSlotPressed(i);
+        if (!pressed)
+            sWaitRelease[i] = false;
+        nowHeld[i] = pressed && !sWaitRelease[i] && Port_SoftSlots_GetAssignment(i) != 0;
         if (nowHeld[i] && !sPrevHeld[i]) {
             /* Later iterations overwrite, giving last-iterated == highest-
              * index newly-pressed slot priority. */
@@ -109,6 +123,11 @@ void Port_SoftSlots_Update(void) {
 }
 
 bool Port_SoftSlots_IsBHeld(void) {
+    {
+        /* Player 1's feature: coop player 2 uses its own B item. */
+        if (Port_Coop_CurrentPlayer() != 0)
+            return false;
+    }
     return Port_SoftSlots_GetAssignment(sActiveSlot) != 0;
 }
 
@@ -117,6 +136,11 @@ int Port_SoftSlots_GetActiveSlot(void) {
 }
 
 uint8_t Port_SoftSlots_GetEffectiveBItem(uint8_t saved) {
+    {
+        /* Player 1's feature: coop player 2 uses its own B item. */
+        if (Port_Coop_CurrentPlayer() != 0)
+            return saved;
+    }
     if (sActiveSlot < 0) return saved;
     uint8_t a = Port_SoftSlots_GetAssignment(sActiveSlot);
     return a ? a : saved;

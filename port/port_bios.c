@@ -2,6 +2,7 @@
 #include "save.h" /* gSave for Discord-RPC stat reads */
 #include "main.h"
 #include "port_a11y_cues.h"
+#include "port_analog_movement.h"
 #include "port_audio.h"
 #include "port_asset_loader.h"
 #include "port_debug_actions.h"
@@ -19,6 +20,8 @@
 #endif
 #include "port_practice.h"
 #include "port_runtime_config.h"
+#include "port_save.h"
+#include "port_coop_snapshot.h"
 #include "port_roll_attack_macro.h"
 #include "port_softslots.h"
 #include "port_touch_controls.h"
@@ -29,6 +32,7 @@
 #include <math.h>
 #include <setjmp.h>
 #include "port_repro.h"
+#include "port_coop.h"
 
 static bool gQuitRequested = false;
 static bool sFastForward = false;
@@ -76,7 +80,17 @@ u64 DivAndModCombined(s32 num, s32 denom) {
     return ((u64)(u32)remainder << 32) | (u32)quotient;
 }
 
-static bool sOverlayClosedWhilePaused = false;
+/* F8 or a focus round trip can start and finish between two input polls. */
+static bool sInputMaskedBetweenPolls = false;
+
+static bool P2OwnsMenuInput(void) {
+    return Port_CoopItems_MenuIsP2() || Port_Coop_MenuOwnedByP2();
+}
+
+static void SuspendPlayerOneShortcuts(void) {
+    Port_SoftSlots_Suspend();
+    Port_RollAttackMacro_Cancel();
+}
 
 static void Port_UpdateInput(void) {
     Port_ApplyLanguage();
@@ -132,22 +146,24 @@ static void Port_UpdateInput(void) {
         static bool sDebounceRelease = false;
         const bool overlayOpen = Port_DebugMenu_IsOpen() || Port_SoftSlots_ConfigIsOpen() ||
                                   Port_InGameSettingsModalIsOpen() || Port_RandoFileMenu_IsOpen() ||
-                                  Port_LevelEditor_IsOpen();
-        if ((sWasOverlayOpen && !overlayOpen) || (sOverlayClosedWhilePaused && !overlayOpen)) {
+                                  Port_LevelEditor_IsOpen() || Port_Config_GameInputSuspended();
+        const bool closedBetweenPolls = sInputMaskedBetweenPolls && !sWasOverlayOpen;
+        if ((sWasOverlayOpen || sInputMaskedBetweenPolls) && !overlayOpen) {
             /* Port_Config_InputPressed() polls hardware state, not edges, so
              * whatever button just closed the overlay (A, Select+Start, ...)
              * is still "pressed" this instant and would otherwise leak
              * straight into the game. Keep masking until it's released. */
             sDebounceRelease = true;
-            sOverlayClosedWhilePaused = false;
-        } else if (overlayOpen) {
-            sOverlayClosedWhilePaused = false;
         }
+        sInputMaskedBetweenPolls = false;
         sWasOverlayOpen = overlayOpen;
         if (sDebounceRelease && !overlayOpen) {
             bool anyMappedHeld = false;
+            const bool checkP2 = Port_Coop_IsP2Active() || Port_Config_CoopP2JoinEnabled();
             for (size_t i = 0; i < sizeof(sInputMap) / sizeof(sInputMap[0]); i++) {
-                if (Port_Config_InputPressed(sInputMap[i].input)) {
+                if (Port_Config_InputPressed(sInputMap[i].input) ||
+                    (checkP2 && sInputMap[i].gbaMask != SELECT_BUTTON &&
+                     Port_Config_InputPressedP2(sInputMap[i].input))) {
                     anyMappedHeld = true;
                     break;
                 }
@@ -155,8 +171,15 @@ static void Port_UpdateInput(void) {
             sDebounceRelease = anyMappedHeld;
         }
 
+        Port_AnalogMovement_Poll(overlayOpen || sDebounceRelease || closedBetweenPolls);
+        if (overlayOpen || sDebounceRelease || closedBetweenPolls)
+            SuspendPlayerOneShortcuts();
         if (overlayOpen || sDebounceRelease) {
             *(vu16*)(gIoMem + REG_OFFSET_KEYINPUT) = keyinput;
+            Port_Coop_SetP2Keys(0);
+            /* Gameplay may keep running underneath the overlay. Publish the
+             * neutral P2 input this frame, including the release debounce. */
+            Port_Coop_FrameTick();
             /* The one-frame edge cache must be cleared on this path too: the
              * event loop keeps stamping edges for keys/pad buttons the overlays
              * ignore, and a stale flag would fire the frame the overlay closes. */
@@ -173,16 +196,62 @@ static void Port_UpdateInput(void) {
         }
     }
 
+    /* A real D-pad or keyboard direction takes precedence in menus.
+     * Walking itself uses the 32-way angle in UpdatePlayerInput. */
+    const u16 directions = DPAD_LEFT | DPAD_RIGHT | DPAD_UP | DPAD_DOWN;
+    if ((keyinput & directions) == directions)
+        keyinput &= ~Port_AnalogMovement_Buttons(0);
+    const u16 resetMask = A_BUTTON | B_BUTTON | START_BUTTON | SELECT_BUTTON;
+    const bool resetP1 = (keyinput & resetMask) == 0;
+    bool sharedText = false;
+    /* A P1 macro held through a P2 menu must still wait for release on
+     * the first gameplay frame, even if FrameTick closes the menu. */
+    const bool wasP2Menu = P2OwnsMenuInput();
+    /* Coop player 2: its buttons as a GBA held-keys mask (active-high), read
+     * by port_coop.c. START opens player 2's own pause menu; SELECT (Ezlo,
+     * dialogue) stays player 1's. */
+    {
+        u16 p2 = 0;
+        for (size_t i = 0; i < sizeof(sInputMap) / sizeof(sInputMap[0]); i++) {
+            if (sInputMap[i].gbaMask != SELECT_BUTTON && Port_Config_InputPressedP2(sInputMap[i].input)) {
+                p2 |= sInputMap[i].gbaMask;
+            }
+        }
+        if (!(p2 & directions))
+            p2 |= Port_AnalogMovement_Buttons(1);
+        Port_Coop_SetP2Keys(p2);
+        /* A text box is open: player 2's buttons advance / answer it too. */
+        if (!wasP2Menu && Port_Coop_TextBoxShared()) {
+            sharedText = true;
+            keyinput &= (u16)~(p2 & ~START_BUTTON);
+        }
+        Port_Coop_FrameTick();
+        /* FrameTick returns the equipment and input slot to P1 when a
+         * P2 inventory or fusion closes. Forward P2 only while it owns it. */
+        if (P2OwnsMenuInput())
+            keyinput = (u16)(0x03FF & ~p2);
+    }
+
     /* Soft-slots (X / Y / L2 / R2): when one is held with an item
      * assigned, force GBA B_BUTTON pressed so the engine spawns the
      * soft-slot's item via the regular B-dispatch path. The override of
      * which item to spawn lives in src/playerUtils.c via
      * Port_SoftSlots_GetEffectiveBItem(); the save data is untouched. */
-    Port_SoftSlots_Update();
-    Port_RollAttackMacro_Tick(&keyinput);
-    if (Port_SoftSlots_IsBHeld() || Port_RollAttackMacro_IsBHeld()) {
-        keyinput &= ~B_BUTTON;
+    if (wasP2Menu || P2OwnsMenuInput()) {
+        /* The pause menu also reads IsBHeld() when equipping an item.
+         * Clearing KEYINPUT alone could still change P1's assignment. */
+        SuspendPlayerOneShortcuts();
+    } else {
+        Port_SoftSlots_Update();
+        Port_RollAttackMacro_Tick(&keyinput);
+        if (Port_SoftSlots_IsBHeld() || Port_RollAttackMacro_IsBHeld()) {
+            keyinput &= ~B_BUTTON;
+        }
     }
+    /* SoftResetKeysPressed reads the merged KEYINPUT. Preserve A/B to
+     * advance text, but require P1 alone to have requested a reset. */
+    if (sharedText && !resetP1 && (keyinput & resetMask) == 0)
+        keyinput |= START_BUTTON;
 
     /* Decay the pause-active grace counter. The engine's Subtask_PauseMenu
      * pumps it back up to N each frame the start menu is open, so this
@@ -249,14 +318,45 @@ static void Port_UpdateInput(void) {
     }
 }
 
+static void PracticePointShortcut(bool reload) {
+    if (reload ? Port_Practice_LoadPoint() : Port_Practice_SetPoint())
+        Port_DebugMenu_ToastFromExternal(reload ? "Practice point loaded" : "Practice point set");
+    else if (Port_Coop_TextBoxShared())
+        Port_DebugMenu_ToastFromExternal("Close the dialogue to use practice points");
+    else if (reload)
+        Port_DebugMenu_ToastFromExternal("No practice point set");
+}
+
 static void Port_PumpEvents(void) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         Port_Config_TrackAxisEvent(&e);
+        const SDL_GamepadButton shortcut = Port_Config_GamepadShortcut(&e);
         /* Forward every event to ImGui so its window/keyboard tracking
          * stays in sync. ImGui only consumes input when a widget is
          * actively hovered/focused; game input passes through. */
         Port_ImGui_HandleEvent(&e);
+        /* Modal input filters may swallow gameplay presses, but not the
+         * device lifecycle. Hotplug changes who owns each controller. */
+        if (e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED ||
+            e.type == SDL_EVENT_JOYSTICK_ADDED || e.type == SDL_EVENT_JOYSTICK_REMOVED) {
+            Port_Config_HandleEvent(&e);
+            continue;
+        }
+        if (Port_Config_GameInputSuspended()) {
+            /* Even if focus returns before the next tick, discard pending
+             * taps and wait for held controls to be released. Keep window
+             * close, device lifecycle and background save flushing live. */
+            if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
+                e.type == SDL_EVENT_DID_ENTER_BACKGROUND) {
+                sInputMaskedBetweenPolls = true;
+                sFastForward = false;
+                Port_Config_ClearInputEdges();
+            }
+            if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+                e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION)
+                continue;
+        }
         if (Port_LevelEditor_IsOpen()) {
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !Port_ImGui_WantsTextInput()) {
                 if (Port_LevelEditor_HandleKey((int)e.key.key, (int)e.key.scancode)) {
@@ -283,7 +383,6 @@ static void Port_PumpEvents(void) {
         }
         if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_DID_ENTER_BACKGROUND ||
             e.type == SDL_EVENT_TERMINATING) {
-            extern void Port_Save_Flush(void);
             Port_Save_Flush();
             continue;
         }
@@ -312,7 +411,7 @@ static void Port_PumpEvents(void) {
                 if (Port_SoftSlots_ConfigHandleKey((int)e.key.key)) {
                     continue;
                 }
-            } else if (e.key.key == SDLK_BACKSLASH && Port_SoftSlots_IsPauseActive()) {
+            } else if (e.key.key == SDLK_BACKSLASH && Port_SoftSlots_IsPauseActive() && !P2OwnsMenuInput()) {
                 Port_SoftSlots_ConfigOpen();
                 continue;
             }
@@ -413,12 +512,13 @@ static void Port_PumpEvents(void) {
             if (e.key.key == SDLK_F5) {
                 extern int Port_QuickSave(void);
                 if (!Port_QuickSave())
-                    Port_DebugMenu_ToastFromExternal("Save failed. Check free space and folder permissions.");
+                    Port_DebugMenu_ToastFromExternal(Port_QuickSave_LastSaveError());
                 continue;
             }
             if (e.key.key == SDLK_F6) {
                 extern int Port_QuickLoad(void);
-                Port_QuickLoad();
+                if (!Port_QuickLoad())
+                    Port_DebugMenu_ToastFromExternal(Port_QuickSave_LastLoadError());
                 continue;
             }
             /* F1..F4 — numbered save-state slots. Plain press = load,
@@ -433,9 +533,10 @@ static void Port_PumpEvents(void) {
                 const bool shift = (e.key.mod & SDL_KMOD_SHIFT) != 0;
                 if (shift) {
                     if (!Port_QuickSave_SaveSlot(slot))
-                        Port_DebugMenu_ToastFromExternal("Save failed. Check free space and folder permissions.");
+                        Port_DebugMenu_ToastFromExternal(Port_QuickSave_LastSaveError());
                 } else {
-                    Port_QuickSave_LoadSlot(slot);
+                    if (!Port_QuickSave_LoadSlot(slot))
+                        Port_DebugMenu_ToastFromExternal(Port_QuickSave_LastLoadError());
                 }
                 continue;
             }
@@ -447,12 +548,10 @@ static void Port_PumpEvents(void) {
                 bool handled = true;
                 switch (e.key.key) {
                     case SDLK_LEFTBRACKET: /* [  set practice point */
-                        if (Port_Practice_SetPoint())
-                            Port_DebugMenu_ToastFromExternal("Practice point set");
+                        PracticePointShortcut(false);
                         break;
                     case SDLK_RIGHTBRACKET: /* ]  reload practice point */
-                        Port_DebugMenu_ToastFromExternal(Port_Practice_LoadPoint() ? "Practice point loaded"
-                                                                                   : "No practice point set");
+                        PracticePointShortcut(true);
                         break;
                     case SDLK_P: /* P  pause / resume */
                         Port_Practice_TogglePause();
@@ -497,67 +596,40 @@ static void Port_PumpEvents(void) {
          * (port_softslots.c) — pulling the trigger would simultaneously
          * fast-forward and fire a soft-slot item. */
 
-        /* Gamepad shortcut to open the F8 debug menu: Select + Start.
-         * Neither button alone is overloaded (Select opens the map in
-         * the engine; Start opens the pause menu), but the combo is
-         * unused by the game so it's a safe binding for Steam Deck
-         * users who don't have a keyboard within reach. Tracker pair is
-         * file-scope-static so it survives across SDL events; we update
-         * on both up and down edges so a release-and-re-press re-arms.
-         * The toggle fires once on the down-edge of whichever button
-         * completes the pair. */
-        {
-            static bool s_select_held = false, s_start_held = false;
-            const bool is_down = (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
-            const bool is_up = (e.type == SDL_EVENT_GAMEPAD_BUTTON_UP);
-            if (is_down || is_up) {
-                if (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK)
-                    s_select_held = is_down;
-                if (e.gbutton.button == SDL_GAMEPAD_BUTTON_START)
-                    s_start_held = is_down;
-                if (is_down && s_select_held && s_start_held) {
-                    extern void Port_DebugMenu_Toggle(void);
-                    Port_DebugMenu_Toggle();
-                    s_select_held = false;
-                    s_start_held = false;
-                }
-                /* Practice-mode combos: hold Select(Back) + a face / d-pad
-                 * button. Mirrors the Select+Start menu combo above. Fires on
-                 * the second button's down-edge; Select is not consumed so
-                 * repeated taps (e.g. frame-advance) work while held. Start is
-                 * excluded — that pair is the menu toggle. */
-                if (is_down && s_select_held && e.gbutton.button != SDL_GAMEPAD_BUTTON_BACK &&
-                    e.gbutton.button != SDL_GAMEPAD_BUTTON_START) {
-                    switch (e.gbutton.button) {
-                        case SDL_GAMEPAD_BUTTON_SOUTH: /* A: reload point */
-                            Port_DebugMenu_ToastFromExternal(Port_Practice_LoadPoint() ? "Practice point loaded"
-                                                                                       : "No practice point set");
-                            break;
-                        case SDL_GAMEPAD_BUTTON_EAST: /* B: set point */
-                            if (Port_Practice_SetPoint())
-                                Port_DebugMenu_ToastFromExternal("Practice point set");
-                            break;
-                        case SDL_GAMEPAD_BUTTON_WEST: /* X: pause/resume */
-                            Port_Practice_TogglePause();
-                            Port_DebugMenu_ToastFromExternal(Port_Practice_IsPaused() ? "Paused" : "Resumed");
-                            break;
-                        case SDL_GAMEPAD_BUTTON_NORTH: /* Y: frame-advance */
-                            Port_Practice_RequestStep();
-                            break;
-                        case SDL_GAMEPAD_BUTTON_DPAD_UP: /* reset timer */
-                            Port_Practice_TimerReset();
-                            Port_DebugMenu_ToastFromExternal("Timer reset");
-                            break;
-                        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: /* record split */
-                            Port_Practice_AddSplit();
-                            break;
-                        default:
-                            break;
-                    }
-                }
-            }
+        /* Back+Start opens F8 in either order. The practice commands
+         * repeat while Back is held on the same controller. */
+        bool handledShortcut = true;
+        switch (shortcut) {
+            case SDL_GAMEPAD_BUTTON_START:
+                Port_DebugMenu_Toggle();
+                break;
+            case SDL_GAMEPAD_BUTTON_SOUTH: /* A: reload point */
+                PracticePointShortcut(true);
+                break;
+            case SDL_GAMEPAD_BUTTON_EAST: /* B: set point */
+                PracticePointShortcut(false);
+                break;
+            case SDL_GAMEPAD_BUTTON_WEST: /* X: pause/resume */
+                Port_Practice_TogglePause();
+                Port_DebugMenu_ToastFromExternal(Port_Practice_IsPaused() ? "Paused" : "Resumed");
+                break;
+            case SDL_GAMEPAD_BUTTON_NORTH: /* Y: frame-advance */
+                Port_Practice_RequestStep();
+                break;
+            case SDL_GAMEPAD_BUTTON_DPAD_UP: /* reset timer */
+                Port_Practice_TimerReset();
+                Port_DebugMenu_ToastFromExternal("Timer reset");
+                break;
+            case SDL_GAMEPAD_BUTTON_DPAD_DOWN: /* record split */
+                Port_Practice_AddSplit();
+                break;
+            default:
+                handledShortcut = false;
+                break;
         }
 
+        if (handledShortcut && Port_Config_ConsumeP2Shortcut(&e))
+            continue;
         Port_Config_HandleEvent(&e);
     }
 
@@ -623,6 +695,7 @@ static void Port_TestInputTick(u32 tick) {
         u32 tick;
         u32 until; /* exclusive */
         PortInput input;
+        u8 p2; /* "tick:p2:button" — coop player 2 */
     } seq[256];
     static int n = 0;
     int i;
@@ -653,9 +726,15 @@ static void Port_TestInputTick(u32 tick) {
                 colon = strchr(tok, ':');
                 if (colon) {
                     char* dur;
+                    char* name = colon + 1;
                     u32 hold = 1;
+                    u8 p2 = 0;
                     *colon = '\0';
-                    dur = strchr(colon + 1, ':');
+                    if (strncmp(name, "p2:", 3) == 0) {
+                        p2 = 1;
+                        name += 3;
+                    }
+                    dur = strchr(name, ':');
                     if (dur) {
                         *dur = '\0';
                         hold = (u32)strtoul(dur + 1, NULL, 0);
@@ -663,10 +742,11 @@ static void Port_TestInputTick(u32 tick) {
                             hold = 1;
                     }
                     for (k = 0; k < sizeof(kMap) / sizeof(kMap[0]); k++) {
-                        if (strcmp(colon + 1, kMap[k].name) == 0) {
+                        if (strcmp(name, kMap[k].name) == 0) {
                             seq[n].tick = (u32)strtoul(tok, NULL, 0);
                             seq[n].until = seq[n].tick + hold;
                             seq[n].input = kMap[k].input;
+                            seq[n].p2 = p2;
                             n++;
                             break;
                         }
@@ -678,7 +758,10 @@ static void Port_TestInputTick(u32 tick) {
     }
     for (i = 0; i < n; i++) {
         if (tick >= seq[i].tick && tick < seq[i].until) {
-            Port_Config_TestForceEdge(seq[i].input);
+            if (seq[i].p2)
+                Port_Config_TestForceEdgeP2(seq[i].input);
+            else
+                Port_Config_TestForceEdge(seq[i].input);
         }
     }
 }
@@ -809,7 +892,7 @@ void VBlankIntrWait(void) {
             Port_PumpEvents();
             const bool menuOpenNow = Port_DebugMenu_IsOpen();
             if (wasMenuOpenInPause && !menuOpenNow) {
-                sOverlayClosedWhilePaused = true;
+                sInputMaskedBetweenPolls = true;
             }
             wasMenuOpenInPause = menuOpenNow;
             if (Port_ImGui_QuitConfirmed())
@@ -819,7 +902,7 @@ void VBlankIntrWait(void) {
             SDL_Delay(4); /* ~4ms: responsive UI without a busy spin */
         }
         if (wasMenuOpenInPause && !Port_DebugMenu_IsOpen()) {
-            sOverlayClosedWhilePaused = true;
+            sInputMaskedBetweenPolls = true;
         }
         if (pausedAudio) {
             Port_Audio_ResumeDevice();

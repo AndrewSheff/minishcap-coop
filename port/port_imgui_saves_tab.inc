@@ -1,19 +1,27 @@
 /* Saves ribbon tab — extracted from port_imgui_menu.cpp. Included into the same
  * translation unit; relies on the declarations already visible there. */
 static void DrawRibbonSavesTab(void) {
+    if (Port_Config_GetConsoleParity() && Port_Coop_IsP2Active())
+        ImGui::TextWrapped("Console-Parity blocks new co-op joins. Reload your file to return to solo play.");
     /* Quit-to-title actions at the top of the tab — high-visibility
      * because the existing pause menu doesn't expose them. */
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.35f, 0.55f, 0.30f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.45f, 0.70f, 0.40f, 1.0f));
-    if (ImGui::Button("Save & Quit to Title"))
-        DoQuitToTitle(true);
+    {
+        if (ImGui::Button("Quick Save & Quit to Title"))
+            DoQuitToTitle(true);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Writes the F5 snapshot to disk. Enter the same room with matching objects before F6.");
+        ImGui::SameLine();
+    }
     ImGui::PopStyleColor(2);
-    ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.35f, 0.30f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.70f, 0.45f, 0.40f, 1.0f));
     if (ImGui::Button("Quit to Title (no save)"))
         DoQuitToTitle(false);
     ImGui::PopStyleColor(2);
+    if ((Port_Config_CoopP2JoinEnabled() || Port_Coop_IsP2Active()) && Port_QuickSave_LastSaveError()[0])
+        ImGui::TextWrapped("%s", Port_QuickSave_LastSaveError());
     ImGui::Separator();
 
     /* Console-Parity — run-integrity master switch. Lives here because it
@@ -107,13 +115,17 @@ static void DrawRibbonSavesTab(void) {
             // Column 2: Actions
             ImGui::TableSetColumnIndex(1);
             if (ImGui::Button("Save")) {
-                Port_DebugMenu_ToastFromExternal(Port_QuickSave_SaveSlot(s) ? "Saved" : "Save failed");
+                if (!Port_QuickSave_SaveSlot(s))
+                    Port_DebugMenu_ToastFromExternal(Port_QuickSave_LastSaveError());
+                else
+                    Port_DebugMenu_ToastFromExternal(Port_QuickSave_IsMemoryOnly(s) ? "Saved in memory only" :
+                                                                                      "Saved to disk");
             }
             ImGui::SameLine();
             if (Port_QuickSave_HasSlot(s)) {
                 if (ImGui::Button("Load")) {
-                    if (Port_QuickSave_LoadSlot(s))
-                        Port_DebugMenu_ToastFromExternal("Loaded");
+                    Port_DebugMenu_ToastFromExternal(Port_QuickSave_LoadSlot(s) ? "Loaded" :
+                                                    Port_QuickSave_LastLoadError());
                 }
             } else {
                 ImGui::BeginDisabled();
@@ -136,12 +148,15 @@ static void DrawRibbonSavesTab(void) {
 #endif
                 char timestr[32];
                 std::strftime(timestr, sizeof(timestr), "%Y-%m-%d %H:%M:%S", &tm_buf);
-                ImGui::TextDisabled("%s", timestr);
+                ImGui::TextDisabled("%s  %s", timestr, Port_QuickSave_IsMemoryOnly(s) ? "Memory only" : "Disk");
             }
             ImGui::PopID();
         }
         ImGui::EndTable();
     }
+    if (Port_Config_CoopP2JoinEnabled() || Port_Coop_IsP2Active())
+        ImGui::TextWrapped("Memory only means Load uses the temporary snapshot until you quit. "
+                           "F6 uses the Quick row. Earlier disk snapshots stay intact.");
     ImGui::Separator();
     (void)DrawRegionLanguageControls(false);
 }

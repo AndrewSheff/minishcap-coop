@@ -28,6 +28,9 @@ void Port_SoftSlots_Init(void);
 /* Polled once per frame from Port_UpdateInput. Reads the four soft-slot
  * inputs and decides which (if any) is the current active slot. */
 void Port_SoftSlots_Update(void);
+/* Clear the virtual B item while an overlay or P2 owns input. Held
+ * shortcuts must be released before they can activate again. */
+void Port_SoftSlots_Suspend(void);
 
 /* True iff a soft-slot button is held with an item assigned. The port
  * input layer ORs B_BUTTON into KEYINPUT in this case so the engine sees

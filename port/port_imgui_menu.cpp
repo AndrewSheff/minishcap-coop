@@ -38,9 +38,11 @@ extern "C" int Port_GlslpRuntime_IsActive(void);
 #endif
 
 #include "port_debug_query.h"
+#include "port_save.h"
+#include "port_coop_snapshot.h"
+#include "port_coop.h"
 #include "port_debug_actions.h"
-#include "port_runtime_config.h"
-#include "port_save.h" /* PortInput enum (PORT_INPUT_*) */
+#include "port_runtime_config.h" /* PortInput enum (PORT_INPUT_*) */
 #include "port_exe_path.hpp"
 extern "C" {
 #include "port_config.h"
@@ -513,30 +515,18 @@ extern "C" void Port_DebugMenu_ToastFromExternal(const char* msg);
 
 #include "port_imgui_display_tab.inc"
 
-/* Save current game to EEPROM, then drop the player back at the
- * title screen. Issue #92 / "sleep menu goes back to title".
- *
- * Calling the engine's SetTask(TASK_TITLE) directly is fine here
- * because the F8 menu only opens while the game is in TASK_GAME —
- * SetTask is valid in that state. The save path is gated behind
- * Port_Save_Quicksave so we go through the same EEPROM-write code
- * the F5 quicksave uses (which is known good). */
+/* Save & Quit requires a disk snapshot. It does not update the ordinary
+ * file-select save slots or fall back to a temporary rewind point. */
 extern "C" {
 void SetTask(unsigned int task);
 }
-extern "C" int Port_QuickSave_SaveSlot(int slot);
 extern "C" int Port_QuickSave_AutoOnAreaChangeEnabled(void);
 extern "C" void Port_QuickSave_SetAutoOnAreaChange(int on);
 
 static void DoQuitToTitle(bool saveFirst) {
-    if (saveFirst) {
-        /* Slot 0 is the F5/F6 quicksave slot — writing there mirrors
-         * the user pressing F5 first. They can still F6-load it on
-         * the next launch. */
-        if (!Port_QuickSave_SaveSlot(0)) {
-            Port_DebugMenu_ToastFromExternal("Save failed. Check free space and folder permissions.");
-            return;
-        }
+    if (saveFirst && !Port_QuickSave_SaveBeforeQuit()) {
+        Port_DebugMenu_ToastFromExternal(Port_QuickSave_LastSaveError());
+        return;
     }
     SetTask(0 /* TASK_TITLE */);
     Port_DebugMenu_Toggle(); /* close the F8 ribbon */
@@ -719,6 +709,7 @@ static bool DrawRegionLanguageControls(bool prelaunch) {
 #include "port_imgui_equip_tab.inc"
 
 #include "port_imgui_warp_tab.inc"
+#include "port_imgui_coop_tab.inc"
 
 #include "port_imgui_randomizer_tab.inc"
 
@@ -780,6 +771,10 @@ static void DrawRibbon(void) {
             }
             if (ImGui::BeginTabItem("Equip")) {
                 DrawRibbonEquipTab();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Co-op")) {
+                DrawRibbonCoopTab();
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("Controls")) {
@@ -1198,11 +1193,11 @@ extern "C" bool Port_ImGui_QuitConfirmed(void) {
     return sQuitModalConfirmed;
 }
 extern "C" void Port_ImGui_RequestQuitModal(void) {
-    /* If a previous confirm already fired, honour it and let the host
-     * exit. This catches the rare double-click on the X button. */
-    if (sQuitModalConfirmed)
+    /* SDL can request a quit between frames, when ImGui has no current
+     * window. Keep this handler independent of the popup and its ID stack. */
+    if (sQuitModalConfirmed || sQuitModalArmed)
         return;
-    if (!Port_Config_GetConfirmQuit() || (sImGuiInited && ImGui::IsPopupOpen("Quit?"))) {
+    if (!Port_Config_GetConfirmQuit()) {
         sQuitModalConfirmed = true;
         return;
     }
@@ -1210,38 +1205,63 @@ extern "C" void Port_ImGui_RequestQuitModal(void) {
 }
 
 static void DrawQuitModal(void) {
-    if (sQuitModalArmed) {
+    static char failure[192];
+    if (!sQuitModalArmed || sQuitModalConfirmed)
+        return;
+    /* Stay armed through repeated requests and failed Save & Quit attempts. */
+    if (!ImGui::IsPopupOpen("Quit?")) {
+        failure[0] = 0;
         ImGui::OpenPopup("Quit?");
-        sQuitModalArmed = false;
     }
-    /* Centre the popup. */
-    const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
-    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Quit?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
+        /* Fixed button widths clip the destructive option at larger UI scales. */
+        const auto& style = ImGui::GetStyle();
+        const auto buttonWidth = [&](const char* label) {
+            return ImGui::CalcTextSize(label).x + 2.0f * style.FramePadding.x;
+        };
+        const char* save = "Save & Quit";
+        const char* discard = "Quit Without Saving";
+        const char* cancel = "Cancel";
+        const float rowWidth = buttonWidth(discard) + style.ItemSpacing.x + buttonWidth(cancel) +
+                               buttonWidth(save) + style.ItemSpacing.x;
+        const float available = viewport->WorkSize.x - 2.0f * (style.WindowPadding.x + style.DisplaySafeAreaPadding.x);
+        const bool stacked = rowWidth > available;
+        const float wrapWidth = std::min(available, std::max(rowWidth, 24.0f * ImGui::GetFontSize()));
         ImGui::TextUnformatted("Save before quitting?");
         ImGui::Separator();
-        ImGui::TextWrapped("Save & Quit writes the current game state to "
-                           "quicksave slot 0 (F6 to reload). Quit Without "
-                           "Saving exits immediately - any progress since "
-                           "your last in-game save is lost.");
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrapWidth);
+        ImGui::TextUnformatted("Save & Quit writes an F5 snapshot. Save in-game to keep story progress.");
+        if (Port_Config_CoopP2JoinEnabled() || Port_Coop_IsP2Active())
+            ImGui::TextUnformatted("To load a co-op snapshot, return to the same room with matching objects.");
+        if (failure[0])
+            ImGui::TextUnformatted(failure);
+        ImGui::PopTextWrapPos();
         ImGui::Spacing();
-        if (ImGui::Button("Save & Quit", ImVec2(140, 0))) {
-            if (Port_QuickSave_SaveSlot(0)) {
+        if (ImGui::Button(save)) {
+            if (Port_QuickSave_SaveBeforeQuit()) {
                 sQuitModalConfirmed = true;
                 ImGui::CloseCurrentPopup();
             } else {
-                Port_DebugMenu_ToastFromExternal("Save failed. Check free space and folder permissions.");
+                std::snprintf(failure, sizeof(failure), "%s", Port_QuickSave_LastSaveError());
+                Port_DebugMenu_ToastFromExternal(failure);
             }
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Quit Without Saving", ImVec2(180, 0))) {
+        if (!stacked)
+            ImGui::SameLine();
+        if (ImGui::Button(discard)) {
             sQuitModalConfirmed = true;
             ImGui::CloseCurrentPopup();
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(100, 0))) {
+        if (!stacked)
+            ImGui::SameLine();
+        if (ImGui::Button(cancel)) {
+            sQuitModalArmed = false;
             ImGui::CloseCurrentPopup();
         }
+        if (sQuitModalConfirmed)
+            sQuitModalArmed = false;
         ImGui::EndPopup();
     }
 }
@@ -1982,6 +2002,8 @@ extern "C" bool Port_ImGui_RenderPrelaunch(bool rom_present, bool rom_failed, co
         ImGui::PushStyleColor(ImGuiCol_Text, subtxt);
         CenteredText(is_select ? "Press Enter or click to pick your .gba file" : "Press Enter or click Play to start");
         ImGui::PopStyleColor();
+
+
     }
     ImGui::End();
     ImGui::PopStyleVar(2);

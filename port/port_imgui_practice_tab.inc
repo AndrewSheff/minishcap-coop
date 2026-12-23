@@ -63,6 +63,8 @@ static void DrawRibbonPracticeTab(void) {
     }
 
     ImGui::SeparatorText("Practice point");
+    if (Port_Coop_TextBoxShared())
+        ImGui::TextWrapped("Close the dialogue to use practice points");
     if (ImGui::Button("Set point")) {
         if (Port_Practice_SetPoint())
             Port_DebugMenu_ToastFromExternal("Practice point set");

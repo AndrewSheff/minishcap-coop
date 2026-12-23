@@ -26,6 +26,7 @@
 
 #include "port_debug_menu.h"
 #include "port_save.h"
+#include "port_coop_snapshot.h"
 #include "port_debug_query.h"
 #include "port_debug_actions.h"
 #include "port_widescreen.h"
@@ -857,13 +858,13 @@ MenuPage BuildSaveStatesPage(void) {
             if (Port_QuickSave_LoadSlot(s))
                 Toast("Loaded");
             else
-                Toast("Slot empty");
+                Toast(Port_QuickSave_LastLoadError());
         };
         it.cycleLeft = [s]() {
-            Toast(Port_QuickSave_SaveSlot(s) ? "Saved" : "Save failed");
+            Toast(Port_QuickSave_SaveSlot(s) ? "Saved" : Port_QuickSave_LastSaveError());
         };
         it.cycleRight = [s]() {
-            Toast(Port_QuickSave_SaveSlot(s) ? "Saved" : "Save failed");
+            Toast(Port_QuickSave_SaveSlot(s) ? "Saved" : Port_QuickSave_LastSaveError());
         };
         it.labelFn = [s]() { return FormatSlotLabel(s); };
         p.items.push_back(std::move(it));

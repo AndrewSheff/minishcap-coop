@@ -1,6 +1,8 @@
 #include "port/port_softslots.c"
 #include <assert.h>
 static unsigned owned[256];
+static int currentPlayer;
+int Port_Coop_CurrentPlayer(void) { return currentPlayer; }
 unsigned int GetInventoryValue(unsigned int item) { assert(item < 256); return owned[item]; }
 bool Port_Config_SoftSlotPressed(int slot) { return slot == 0; }
 int main(void) {
@@ -15,6 +17,10 @@ int main(void) {
     assert(Port_SoftSlots_IsBHeld());
     assert(Port_SoftSlots_GetEffectiveBItem(1) == 17);
     assert(Port_SoftSlots_GetAssignment(0) == 17);
+    currentPlayer = 1;
+    assert(!Port_SoftSlots_IsBHeld());
+    assert(Port_SoftSlots_GetEffectiveBItem(1) == 1);
+    currentPlayer = 0;
     /* Ownership can change after input polling, e.g. loading another slot. */
     owned[17] = 0;
     assert(Port_SoftSlots_GetEffectiveBItem(1) == 1);
