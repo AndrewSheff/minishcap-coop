@@ -13,6 +13,8 @@ static uint8_t first_subtypes[RANDO_LOGIC_MAX_LOCATIONS];
 static uint16_t restored_items[RANDO_LOGIC_MAX_LOCATIONS];
 static uint8_t restored_subtypes[RANDO_LOGIC_MAX_LOCATIONS];
 
+int Port_Save_ProfileBusy(void) { return 0; }
+int Port_Save_StageRandomizer(const void* image, unsigned size) { (void)image; (void)size; return 0; }
 const char* Port_Save_GetActivePath(void) {
     return "rando_test.sav";
 }

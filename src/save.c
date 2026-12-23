@@ -4,6 +4,23 @@
 #include "menu.h"
 #include "main.h"
 #include "fileselect.h"
+#ifdef PC_PORT
+#include "port_coop_save.h"
+#include "port_save.h"
+#include "rando/rando_save.h"
+
+static int sFileSource = PORT_COOP_GAME;
+static u32 DeleteFileAndPartner(u32 index);
+
+/* File-select copies and new files run the same multi-frame save machine.
+ * Specify the source for this call only, including error / cancel paths. */
+SaveResult Port_HandleFileSave(int source) {
+    sFileSource = source;
+    SaveResult result = HandleSave(0);
+    sFileSource = PORT_COOP_GAME;
+    return result;
+}
+#endif
 
 typedef struct SaveFileStatus {
     u16 checksum1;
@@ -106,8 +123,12 @@ SaveResult HandleSaveInProgress(u32 action) {
                 temp = WriteSaveFile(gSaveHeader->saveFileId, &gSave);
                 break;
             case 1:
+#ifdef PC_PORT
+                temp = DeleteFileAndPartner(gSaveHeader->saveFileId);
+#else
                 SetFileStatusDeleted(gSaveHeader->saveFileId);
                 temp = 1;
+#endif
                 break;
             case 2:
                 temp = WriteSaveHeader(gSaveHeader);
@@ -171,12 +192,21 @@ u32 WriteSaveFile(u32 index, SaveFile* saveFile) {
 #ifdef PC_PORT
     /* Retail-layout stamp read by port_save.c's <= v0.9.0 flag migration. */
     saveFile->filler4ac[sizeof(saveFile->filler4ac) - 1] = 1;
-    {
-        extern bool Port_RandoSave_SaveActiveSlot(int slot);
-        Port_RandoSave_SaveActiveSlot((int)index);
+    SaveFile image;
+    if (!Port_CoopItems_PrepareSave(index, sFileSource, saveFile, &image))
+        return 0;
+    if (!Port_RandoSave_PrepareSlot((int)index, sFileSource, sFileSource == PORT_COOP_CLEAR) ||
+        (gMain.task == TASK_FILE_SELECT && !Port_Save_StageFileEdit())) {
+        Port_Save_CancelStaging();
+        Port_CoopItems_FinishSave(0, sFileSource != PORT_COOP_GAME);
+        return 0;
     }
-#endif
+    u32 ok = DataDoubleWriteWithStatus(index, &image);
+    Port_CoopItems_FinishSave(ok, sFileSource != PORT_COOP_GAME);
+    return ok;
+#else
     return DataDoubleWriteWithStatus(index, saveFile);
+#endif
 }
 
 u32 WriteSaveHeader(SaveHeader* saveHeader) {
@@ -199,6 +229,28 @@ u32 sub_0807CF3C(u8* arg0) {
     return DataDoubleReadWithStatus(5, arg0);
 }
 
+#ifdef PC_PORT
+static u32 DeleteFileAndPartner(u32 index) {
+    if (!Port_CoopItems_PrepareSave(index, PORT_COOP_CLEAR, NULL, NULL))
+        return 0;
+    if (!Port_RandoSave_PrepareSlot((int)index, PORT_COOP_CLEAR, true) || !Port_Save_StageFileEdit()) {
+        Port_Save_CancelStaging();
+        Port_CoopItems_FinishSave(0, 1);
+        return 0;
+    }
+    const SaveFileEEPROMAddresses* addresses = GetSaveFileEEPROMAddresses(index);
+    Port_Save_BeginTransaction();
+    u32 first = WriteSaveFileStatus(addresses->checksum2, &sSaveDescDeleted);
+    u32 second = WriteSaveFileStatus(addresses->checksum1, &sSaveDescDeleted);
+    u32 ok = Port_Save_EndTransaction() && first && second;
+    Port_CoopItems_FinishSave(ok, 1);
+    return ok;
+}
+
+void SetFileStatusDeleted(u32 index) {
+    DeleteFileAndPartner(index);
+}
+#else
 void SetFileStatusDeleted(u32 index) {
     const SaveFileEEPROMAddresses* eepromAddresses;
 
@@ -206,6 +258,8 @@ void SetFileStatusDeleted(u32 index) {
     WriteSaveFileStatus(eepromAddresses->checksum2, &sSaveDescDeleted);
     WriteSaveFileStatus(eepromAddresses->checksum1, &sSaveDescDeleted);
 }
+
+#endif
 
 void SetFileStatusInit(u32 index) {
     const SaveFileEEPROMAddresses* eepromAddresses;
@@ -229,7 +283,6 @@ u32 DataDoubleWriteWithStatus(u32 index, const void* data) {
     /* One save = ~324 EEPROM block writes; flush the backing file once at
      * the end of the burst instead of per block (port_save.c, #19). */
     {
-        extern void Port_Save_BeginTransaction(void);
         Port_Save_BeginTransaction();
     }
 #endif
@@ -258,7 +311,6 @@ u32 DataDoubleWriteWithStatus(u32 index, const void* data) {
     /* Single durable flush; a failed flush (ENOSPC/EIO) downgrades the save
      * to SAVE_ERROR in the HandleSave UI instead of lying (#20). */
     {
-        extern int Port_Save_EndTransaction(void);
         if (!Port_Save_EndTransaction()) {
             ret = 0;
         }
@@ -315,7 +367,7 @@ u32 VerifyChecksum(SaveFileStatus* fileStatus, u16* data, u32 size) {
     checksum += CalculateChecksum(data, size);
 
     if ((fileStatus->checksum1 != checksum) ||
-        (temp = fileStatus->checksum1 << 0x10, fileStatus->checksum2 != (-temp >> 0x10)) ||
+        (temp = (u32)fileStatus->checksum1 << 0x10, fileStatus->checksum2 != (-temp >> 0x10)) ||
         (fileStatus->status != 'MCZ3')) {
         return 0;
     } else

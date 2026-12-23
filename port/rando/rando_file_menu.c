@@ -17,7 +17,6 @@ extern void Rando_Cosmetic_Apply(void);
 #include <string.h>
 #include <time.h> /* time() — quick-seed entropy mix */
 
-extern void Port_FileSelectRando_StartSlot(int slot);
 extern bool Port_ImGui_CanPresent(void);
 extern void Port_FileSelectRando_CancelSlot(int slot);
 
@@ -227,13 +226,12 @@ void Port_RandoFileMenu_CommitAndStart(void) {
     RandoLogic_ClearOverrides();
     RandoStatus result = Rando_GenerateSeed(seed, &settings, &chosen);
     if (result == RANDO_OK) {
-        if (!Port_RandoSave_SaveActiveSlot(sMenu.save_slot)) {
-            SDL_snprintf(sMenu.status, sizeof(sMenu.status), "Generated seed, but sidecar save failed.");
+        if (!Port_FileSelectRando_CommitSeed(sMenu.save_slot)) {
+            SDL_snprintf(sMenu.status, sizeof(sMenu.status), "Could not save this seed and starting items. Check storage and retry.");
             return;
         }
         sMenu.status[0] = '\0';
         sMenu.open = false;
-        Port_FileSelectRando_StartSlot(sMenu.save_slot);
     } else if (result == RANDO_BAD_SETTINGS) {
         SDL_snprintf(sMenu.status, sizeof(sMenu.status),
                      "Unsupported option: use Glitchless logic and Kinstones for this PC profile.");

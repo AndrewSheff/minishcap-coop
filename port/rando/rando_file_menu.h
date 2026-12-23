@@ -15,6 +15,7 @@ extern "C" {
 #define RANDO_FILE_MENU_SEED_MAX 63
 
 /* Lifecycle — driven by src/fileselect.c (STATE_RANDOMIZER_CONFIG). */
+int Port_FileSelectRando_CommitSeed(int slot);
 bool Port_RandoFileMenu_ShouldOpenForNewFile(void);
 void Port_RandoFileMenu_Open(int save_slot);
 void Port_RandoFileMenu_Close(void);

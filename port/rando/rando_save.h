@@ -15,6 +15,7 @@ typedef enum PortRandoSaveLoadStatus {
 } PortRandoSaveLoadStatus;
 
 bool Port_RandoSave_SaveActiveSlot(int slot);
+bool Port_RandoSave_PrepareSlot(int slot, int source, bool clear);
 bool Port_RandoSave_LoadSlot(int slot);
 PortRandoSaveLoadStatus Port_RandoSave_LastLoadStatus(void);
 bool Port_RandoSave_LoadedLegacySlot(void);

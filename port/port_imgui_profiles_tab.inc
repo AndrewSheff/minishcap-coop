@@ -40,11 +40,11 @@ static void DrawRibbonProfilesTab(void) {
             ImGui::TableSetColumnIndex(2);
             if (!isActive) {
                 if (ImGui::Button("Activate")) {
-                    if (Port_Save_SetActivePath(names[i])) {
+                    if (Port_FileSelect_ChooseProfile(names[i])) {
                         Port_Config_SetActiveSaveProfile(names[i]);
-                        Port_DebugMenu_ToastFromExternal("Profile activated - go to title to load");
+                        Port_DebugMenu_ToastFromExternal("Profile selected for the next file selection screen");
                     } else {
-                        Port_DebugMenu_ToastFromExternal("Cannot switch profiles: current save could not be written");
+                        Port_DebugMenu_ToastFromExternal("Cannot switch profiles. Check folder permissions and close other copies of the game.");
                     }
                 }
                 ImGui::SameLine();
@@ -69,6 +69,8 @@ static void DrawRibbonProfilesTab(void) {
                 ImGui::TableSetColumnIndex(2);
                 if (ImGui::Button("OK")) {
                     if (Port_Save_RenameProfile(names[i], sRenameBuf[i])) {
+                        if (isActive)
+                            Port_Config_SetActiveSaveProfile(sRenameBuf[i]);
                         Port_DebugMenu_ToastFromExternal("Profile renamed");
                     } else {
                         Port_DebugMenu_ToastFromExternal("Rename refused (clash / bad name / default)");

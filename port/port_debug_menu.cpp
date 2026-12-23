@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "port_debug_menu.h"
+#include "port_save.h"
 #include "port_debug_query.h"
 #include "port_debug_actions.h"
 #include "port_widescreen.h"
@@ -77,11 +78,7 @@ unsigned int Port_Config_AutosaveIntervalMs(void);
 void Port_Config_SetAutosaveIntervalMs(unsigned int ms);
 
 /* Save profiles (port_save.c + port_runtime_config.cpp). */
-const char* Port_Save_GetActivePath(void);
-int Port_Save_SetActivePath(const char* path);
-int Port_Save_SaveAsProfile(const char* path);
 int Port_Save_FilenameMax(void);
-int Port_Save_ListProfiles(char (*out)[64], int max);
 const char* Port_Config_ActiveSaveProfile(void);
 void Port_Config_SetActiveSaveProfile(const char* path);
 }
@@ -932,9 +929,9 @@ MenuPage BuildSaveProfilesPage(void) {
         bool isActive = (name == activeNow);
         MenuItem it;
         it.action = [name]() {
-            if (Port_Save_SetActivePath(name.c_str())) {
+            if (Port_FileSelect_ChooseProfile(name.c_str())) {
                 Port_Config_SetActiveSaveProfile(name.c_str());
-                Toast(("Active: " + name + " — go to title to load").c_str());
+                Toast(("Selected " + name + " for file select").c_str());
             } else {
                 Toast("Cannot switch profiles: current save could not be written");
             }

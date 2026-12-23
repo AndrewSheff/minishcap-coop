@@ -39,7 +39,8 @@ extern "C" int Port_GlslpRuntime_IsActive(void);
 
 #include "port_debug_query.h"
 #include "port_debug_actions.h"
-#include "port_runtime_config.h" /* PortInput enum (PORT_INPUT_*) */
+#include "port_runtime_config.h"
+#include "port_save.h" /* PortInput enum (PORT_INPUT_*) */
 #include "port_exe_path.hpp"
 extern "C" {
 #include "port_config.h"
@@ -462,12 +463,6 @@ bool Port_Config_AutosaveEnabled(void);
 void Port_Config_SetAutosaveEnabled(bool enabled);
 void Port_Config_SetAutosaveIntervalMs(unsigned int ms);
 
-const char* Port_Save_GetActivePath(void);
-int Port_Save_SetActivePath(const char* path);
-int Port_Save_SaveAsProfile(const char* path);
-int Port_Save_ListProfiles(char (*out)[64], int max);
-int Port_Save_DeleteProfile(const char* path);
-int Port_Save_RenameProfile(const char* oldPath, const char* newPath);
 void Port_Config_SetActiveSaveProfile(const char* path);
 
 const char* Port_SoftSlots_GetSlotLabel(int slot);

@@ -12,6 +12,7 @@
 #include "rando/rando_logic.h"
 #include "rando/rando_music.h"
 #include "item_ids.h"
+#include "../port_save.h"
 
 #include <errno.h>
 #include <stddef.h>
@@ -50,8 +51,6 @@ extern int fileno(FILE*);
 #define RANDO_SIDECAR_MUSIC_AREAS 256
 
 static const char kMagic[8] = { 'T', 'M', 'C', 'R', 'N', 'D', 'O', '1' };
-
-extern const char* Port_Save_GetActivePath(void);
 
 typedef struct RandoSidecarOverride {
     char name[48];
@@ -388,12 +387,14 @@ static bool BackupSidecarIfPresent(void) {
 }
 
 static bool SaveAll(void) {
+    if (Port_Save_ProfileBusy())
+        return false;
     char path[512];
     BuildSidecarPath(path, sizeof(path));
     return WriteSidecarFile(path);
 }
 
-bool Port_RandoSave_SaveActiveSlot(int slot) {
+static bool PrepareActiveSlot(int slot) {
     if (slot < 0 || slot >= RANDO_SIDECAR_SLOTS || !Rando_IsActive())
         return false;
     /* Preserve an existing-but-unreadable sidecar before overwriting: LoadAll
@@ -480,10 +481,41 @@ bool Port_RandoSave_SaveActiveSlot(int slot) {
         rec->music[a] = (int16_t)Rando_Music_GetAssignment(a);
     }
 
-    if (!SaveAll())
-        return false;
-    fprintf(stderr, "[RANDO] saved sidecar slot %d (%u locations)\n", slot, rec->count);
     return true;
+}
+
+bool Port_RandoSave_SaveActiveSlot(int slot) {
+    /* Standalone seed generation also runs before the first game save. */
+    return !Port_Save_ProfileBusy() && PrepareActiveSlot(slot) && SaveAll();
+}
+
+bool Port_RandoSave_PrepareSlot(int slot, int source, bool clear) {
+    if (slot < 0 || slot >= RANDO_SIDECAR_SLOTS || source >= RANDO_SIDECAR_SLOTS || Port_Save_ProfileBusy())
+        return false;
+    if (clear || source >= 0) {
+        if (!LoadAll())
+            return sSidecarMissing; /* preserve unreadable third-party data */
+        if (sInvalidSlotMask)
+            return false;
+        if (clear)
+            memset(&sSidecar.slots[slot], 0, sizeof(sSidecar.slots[slot]));
+        else
+            sSidecar.slots[slot] = sSidecar.slots[source];
+    } else {
+        if (!Rando_IsActive())
+            return true;
+        if (!PrepareActiveSlot(slot))
+            return false;
+    }
+    /* Match WriteSidecarFile's v8 bytes exactly, without changing the
+     * standalone randomizer format or requiring EEPROM to know its layout. */
+    static uint8_t bytes[16 + sizeof(sSidecar)];
+    uint32_t version = RANDO_SIDECAR_VERSION, capacity = RANDO_LOGIC_MAX_LOCATIONS;
+    memcpy(bytes, kMagic, 8);
+    memcpy(bytes + 8, &version, 4);
+    memcpy(bytes + 12, &capacity, 4);
+    memcpy(bytes + 16, &sSidecar, sizeof(sSidecar));
+    return Port_Save_StageRandomizer(bytes, sizeof(bytes)) != 0;
 }
 
 bool Port_RandoSave_LoadSlot(int slot) {

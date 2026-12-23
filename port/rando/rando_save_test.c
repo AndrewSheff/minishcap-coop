@@ -40,6 +40,10 @@ static uint32_t sParserOverrideCount;
 static int sEntrances[8];
 static int sMusic[RANDO_SIDECAR_MUSIC_AREAS];
 
+#ifndef SEED_FIXTURE
+int Port_Save_ProfileBusy(void) { return 0; }
+int Port_Save_StageRandomizer(const void* image, unsigned size) { (void)image; (void)size; return 0; }
+#endif
 const char* Port_Save_GetActivePath(void) { return sSavePath; }
 bool Rando_IsActive(void) { return sActive; }
 uint64_t Rando_GetSeed64(void) { return sSeed; }

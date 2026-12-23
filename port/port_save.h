@@ -9,6 +9,9 @@ const char* Port_Save_GetActivePath(void);
 int Port_Save_SetActivePath(const char* path);
 int Port_Save_TryLockProfile(void);
 int Port_Save_ProfileBusy(void);
+/* Queue profile selection until a live game leaves its current slot. */
+int Port_FileSelect_ChooseProfile(const char* path);
+int Port_FileSelect_ApplyProfile(void);
 int Port_Save_SaveAsProfile(const char* path);
 int Port_Save_RenameProfile(const char* oldPath, const char* newPath);
 int Port_Save_DeleteProfile(const char* path);

@@ -5,6 +5,10 @@
  * @brief File select task
  */
 #include "fileselect.h"
+#ifdef PC_PORT
+#include "port_save.h"
+#include "port_coop_save.h"
+#endif
 
 #include "common.h"
 #include "figurineMenu.h"
@@ -607,14 +611,51 @@ static const u16 gUnk_080FC8DE[] = {
  * data without leaving the title screen. */
 #define PORT_SETTINGS_ROW_COUNT 5
 #define PORT_PROFILE_ROW 4
-extern const char* Port_Save_GetActivePath(void);
-extern int Port_Save_SetActivePath(const char* path);
-extern int Port_Save_ListProfiles(char (*out)[64], int max);
 extern void Port_Config_SetActiveSaveProfile(const char* path);
 
 /* Forward decl — defined later in this file. We need it for the
  * profile cycler so the slot tiles refresh on switch. */
 static void ResetEmptyOrDeletedSaveFile(u32 index);
+void sub_0805070C(void);
+
+static void ReloadProfileSlots(void) {
+    for (u32 slot = 0; slot < NUM_SAVE_SLOTS; ++slot)
+        ResetEmptyOrDeletedSaveFile(slot);
+}
+
+/* Game Over, credits and file submenus can still write the selected slot.
+ * Keep its profile until the file list is safe to rebuild. */
+static char sNextProfile[64];
+
+int Port_FileSelect_ApplyProfile(void) {
+    if (!sNextProfile[0])
+        return 1;
+    int ok = Port_Save_SetActivePath(sNextProfile);
+    if (!ok)
+        Port_Config_SetActiveSaveProfile(Port_Save_GetActivePath());
+    sNextProfile[0] = 0;
+    return ok;
+}
+
+int Port_FileSelect_ChooseProfile(const char* path) {
+    if (!path || strlen(path) >= sizeof(sNextProfile))
+        return 0;
+    if (gMain.task == TASK_GAME || gMain.task == TASK_GAMEOVER || gMain.task == TASK_STAFFROLL ||
+        (gMain.task == TASK_FILE_SELECT &&
+         (gUI.state != STATE_NONE || gUI.lastState != STATE_NONE || gMain.state != GAMETASK_INIT))) {
+        snprintf(sNextProfile, sizeof(sNextProfile), "%s", path);
+        return 1;
+    }
+    if (!Port_Save_SetActivePath(path))
+        return 0;
+    sNextProfile[0] = 0;
+    if (gMain.task == TASK_FILE_SELECT) {
+        ReloadProfileSlots();
+        sub_0805070C();
+        sub_08050AFC(gFileSelectState.unk6);
+    }
+    return 1;
+}
 
 static void Port_FileSelect_CycleProfile(int direction) {
     char profiles[32][64];
@@ -632,17 +673,12 @@ static void Port_FileSelect_CycleProfile(int direction) {
     }
     cur = (cur + direction + n) % n;
 
-    if (!Port_Save_SetActivePath(profiles[cur])) {
+    if (!Port_FileSelect_ChooseProfile(profiles[cur])) {
         SoundReq(SFX_MENU_ERROR);
         return;
     }
     Port_Config_SetActiveSaveProfile(profiles[cur]);
 
-    /* Re-read the three engine save slots so the on-screen file tiles
-     * reflect the freshly-switched profile's data immediately. */
-    ResetEmptyOrDeletedSaveFile(0);
-    ResetEmptyOrDeletedSaveFile(1);
-    ResetEmptyOrDeletedSaveFile(2);
 }
 
 static const char* Port_FileSelect_ActiveProfileName(void) {
@@ -811,6 +847,7 @@ void SetActiveSave(u32 idx) {
     }
     LoadOptionsFromSave(idx);
 #ifdef PC_PORT
+    Port_CoopItems_ActivateSlot();
     if (idx < NUM_SAVE_SLOTS) {
         if (!Port_RandoSave_LoadSlot((int)idx)) {
             Rando_Reset();
@@ -838,23 +875,34 @@ void SetActiveSave(u32 idx) {
 }
 
 #ifdef PC_PORT
+/* The vanilla new-file flow created the base slot before the seed menu
+ * opened. Commit the new seed and its grants together. Loading the old
+ * sidecar first would discard the seed that the menu just generated. */
+int Port_FileSelectRando_CommitSeed(int slot) {
+    if ((u32)slot >= NUM_SAVE_SLOTS || !Rando_IsActive())
+        return 0;
+    gSaveHeader->saveFileId = (u8)slot;
+    LoadOptionsFromSave((u32)slot);
+    Port_CoopItems_ActivateSlot();
+    MemCopy(&gFileSelectState.saves[slot], &gSave, sizeof(gSave));
+    Rando_Runtime_OnNewFile();
+    if (!WriteSaveFile((u32)slot, &gSave)) {
+        MemCopy(&gFileSelectState.saves[slot], &gSave, sizeof(gSave));
+        Rando_Reset();
+        Rando_Runtime_Refresh();
+        return 0;
+    }
+    MemCopy(&gSave, &gFileSelectState.saves[slot], sizeof(gSave));
+    gFileSelectState.saveStatus[slot] = SAVE_VALID;
+    SoundReq(SONG_VOL_FADE_OUT);
+    SetFileSelectState(STATE_START);
+    return 1;
+}
+
 void Port_FileSelectRando_StartSlot(int slot) {
     if ((u32)slot < NUM_SAVE_SLOTS) {
         gFileSelectState.saveStatus[slot] = SAVE_VALID;
         SetActiveSave((u32)slot);
-        if (Rando_IsActive()) {
-            /* New-rando-file commit point: the slot was initialized and
-             * written by the vanilla new-file flow (sub_080513C0) before
-             * the rando config opened, and SetActiveSave() just loaded it
-             * into gSave + activated the sidecar seed. Apply the seed's
-             * one-shot grants (start inventory, crests, portals, instant
-             * text) and persist them so they survive a quit without an
-             * in-game save. Sidecar reloads of existing saves never pass
-             * through here, so grants apply exactly once per new file. */
-            Rando_Runtime_OnNewFile();
-            MemCopy(&gSave, &gFileSelectState.saves[slot], sizeof(gSave));
-            WriteSaveFile((u32)slot, &gSave);
-        }
     }
     SoundReq(SONG_VOL_FADE_OUT);
     SetFileSelectState(STATE_START);
@@ -924,6 +972,10 @@ static void HandleFileScreenEnter(void) {
     gUI.lastState = 8;
     SetFileSelectState(STATE_NONE);
     InitDMA();
+#ifdef PC_PORT
+    if (!Port_FileSelect_ApplyProfile())
+        SoundReq(SFX_MENU_ERROR);
+#endif
     ResetEmptyOrDeletedSaveFile(0);
     ResetEmptyOrDeletedSaveFile(1);
     ResetEmptyOrDeletedSaveFile(2);
@@ -1100,6 +1152,14 @@ static void HandleFileSelect(void) {
 }
 
 void sub_08050848(void) {
+#ifdef PC_PORT
+    if (sNextProfile[0]) {
+        if (Port_FileSelect_ApplyProfile())
+            ReloadProfileSlots();
+        else
+            SoundReq(SFX_MENU_ERROR);
+    }
+#endif
     sub_080503A8(0x7);
     sub_0805070C();
     gFileSelectState.unk7 = 0;
@@ -1157,6 +1217,15 @@ void sub_08050910(void) {
     }
 }
 
+/* Multi-language builds add a fourth row, outside the three save slots. */
+#ifdef PC_PORT
+static bool FileRowHasSave(u32 row) {
+    return row < NUM_SAVE_SLOTS && gFileSelectState.saveStatus[row] == SAVE_VALID;
+}
+#else
+#define FileRowHasSave(row) (gFileSelectState.saveStatus[row] == SAVE_VALID)
+#endif
+
 void sub_08050940(void) {
     int row_idx;
     u32 keys;
@@ -1187,7 +1256,7 @@ void sub_08050940(void) {
         }
     }
 #endif
-    if ((gInput.heldKeys & L_BUTTON) && gFileSelectState.saveStatus[row_idx] == SAVE_VALID) {
+    if ((gInput.heldKeys & L_BUTTON) && FileRowHasSave(row_idx)) {
         keys &= ~(DPAD_UP | DPAD_DOWN);
     }
 
@@ -1244,7 +1313,7 @@ void sub_08050940(void) {
         SoundReq(SFX_TEXTBOX_CHOICE);
     }
 
-    if (gFileSelectState.saveStatus[gFileSelectState.unk6] == SAVE_VALID) {
+    if (FileRowHasSave(gFileSelectState.unk6)) {
         ShowButtonR();
     }
 }
@@ -1445,7 +1514,7 @@ void sub_08050B3C(u16*);
 void sub_08050AFC(u32 idx) {
     SetActiveSave(idx);
     MemClear(&gBG1Buffer, sizeof(gBG1Buffer));
-    if (gFileSelectState.saveStatus[idx] == SAVE_VALID) {
+    if (FileRowHasSave(idx)) {
         sub_08050B3C(&gBG1Buffer[0x14E]);
     }
     gScreen.bg1.updated = 1;
@@ -1822,7 +1891,15 @@ void sub_08050FFC(void) {
     switch (HandleSave(0)) {
         case SAVE_ERROR:
             gMenu.transitionTimer = 30;
+#ifdef PC_PORT
+            /* The previous slot is still valid. Marking it empty lets
+             * New File or Copy overwrite it after the error dialog. */
+            gFileSelectState.saves[gFileSelectState.unk6].msg_speed = gFileSelectState.unk4;
+            gFileSelectState.saves[gFileSelectState.unk6].brightness = gFileSelectState.unk5;
+            SetActiveSave(gFileSelectState.unk6);
+#else
             ResetSaveFile(gFileSelectState.unk6);
+#endif
             CreateDialogBox(9, 0);
         case SAVE_OK:
             SetMenuType(3);
@@ -2011,7 +2088,11 @@ void sub_080610B8(void) {
             if (gGenericMenu.unk10.a[3] != 0) {
                 gGenericMenu.unk10.a[3]--;
                 gSave.name[gGenericMenu.unk10.a[3]] = 0;
-                gSave.name[gGenericMenu.unk10.a[3] + 1] = 0;
+#ifdef PC_PORT
+                /* A full name uses every byte. There is no seventh slot. */
+                if (gGenericMenu.unk10.a[3] + 1 < FILENAME_LENGTH)
+#endif
+                    gSave.name[gGenericMenu.unk10.a[3] + 1] = 0;
                 sub_08051574(0x6c);
             }
             break;
@@ -2082,7 +2163,11 @@ void sub_080513A8(void) {
 }
 
 void sub_080513C0(void) {
+#ifdef PC_PORT
+    switch (Port_HandleFileSave(PORT_COOP_CLEAR)) {
+#else
     switch (HandleSave(0)) {
+#endif
         case 1:
             gFileSelectState.saveStatus[gFileSelectState.unk6] = 1;
 #ifdef PC_PORT
@@ -2230,10 +2315,16 @@ void sub_08051574(u32 sfx) {
 void sub_080515C8(void);
 void sub_080515D4(void);
 void sub_080516E0(void);
+#ifdef PC_PORT
+void sub_080518E4(void);
+#endif
 void (*const gUnk_080FC9BC[])(void) = {
     sub_080515C8,
     sub_080515D4,
     sub_080516E0,
+#ifdef PC_PORT
+    sub_080518E4, /* same error-dialog acknowledgement as Copy */
+#endif
 };
 
 void HandleFileDelete(void) {
@@ -2283,7 +2374,18 @@ void sub_080515D4(void) {
 }
 
 void sub_080516E0(void) {
+#ifdef PC_PORT
+    SaveResult result = HandleSave(1);
+    if (result == SAVE_ERROR) {
+        CreateDialogBox(9, 0);
+        gMenu.transitionTimer = 30;
+        SetMenuType(3);
+        return;
+    }
+    if (result == SAVE_OK) {
+#else
     if (HandleSave(1)) {
+#endif
         ResetSaveFile(gFileSelectState.unk6);
         sub_08050AFC(gFileSelectState.unk6);
         gMenu.transitionTimer = 2;
@@ -2346,7 +2448,13 @@ s32 sub_080517B4(s32 a1) {
     u32 i = gFileSelectState.unk7;
     if (a1 != 0) {
         for (i = i + a1; i < 5; i += a1) {
+#ifdef PC_PORT
+            /* Cancel is stored in the byte after the four row entries. */
+            u8 row = i == 4 ? gGenericMenu.unk14 : gGenericMenu.unk10.a[i];
+            if (row != 0 && row != 4)
+#else
             if (gGenericMenu.unk10.a[i] != 0 && gGenericMenu.unk10.a[i] != 4)
+#endif
                 return i;
         }
 
@@ -2395,18 +2503,16 @@ void sub_080517EC(void) {
 void sub_08051874(void) {
     s32 temp;
     gSaveHeader->saveFileId = gFileSelectState.unk7;
+#ifdef PC_PORT
+    temp = Port_HandleFileSave(gFileSelectState.unk6);
+#else
     temp = HandleSave(0);
+#endif
     gFileSelectState.saveStatus[gFileSelectState.unk7] = temp;
     switch (temp) {
         case 1:
             MemCopy(&gSave, &gFileSelectState.saves[gFileSelectState.unk7],
                     sizeof(gFileSelectState.saves[gFileSelectState.unk7]));
-#ifdef PC_PORT
-            {
-                extern void Port_RandoSave_CopySlot(int src, int dst);
-                Port_RandoSave_CopySlot((int)gFileSelectState.unk6, (int)gFileSelectState.unk7);
-            }
-#endif
             SetFileSelectState(0);
             break;
         case -1:
@@ -2453,12 +2559,8 @@ void ResetSaveFile(u32 save_idx) {
     SaveFile* save;
 
     gFileSelectState.saveStatus[save_idx] = 0;
-#ifdef PC_PORT
-    {
-        extern void Port_RandoSave_ClearSlot(int slot);
-        Port_RandoSave_ClearSlot((int)save_idx);
-    }
-#endif
+    /* Resetting the UI buffer may also follow a failed save. Durable
+     * deletion is owned by DeleteFileAndPartner's transaction. */
     save = &gFileSelectState.saves[save_idx];
     MemClear(save, sizeof(SaveFile));
     save->msg_speed = 1;
