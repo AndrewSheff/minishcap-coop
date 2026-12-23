@@ -33,6 +33,7 @@ static int TestRename(const char* from, const char* to) {
 #undef fclose
 #undef rename
 #include <assert.h>
+#include "port_entity_ctx.h"
 u8 gEwram[0x40000], gIwram[0x8000], gVram[0x18000], gIoMem[0x400];
 u32 gRand;
 u64 gPracticeFrame;
@@ -103,7 +104,25 @@ static void CheckFailedOverwrite(void) {
     free(actual);
 }
 
+ScriptExecutionContext* gEntityScriptCtxTable[PC_MAX_ENTITY_SLOTS];
+
+static void CheckEntitySlots(void) {
+    ScriptExecutionContext ctx = {0};
+    int previous = Port_SelectPlayerContext(1);
+    assert(Port_EntitySlot(&gPlayerEntity.base) == PC_ENTITY_SLOT_PLAYER2);
+    assert(Port_EntityFromSlot(0) == &gPortPlayerEntities[0].base);
+    assert(Port_EntityFromSlot(PC_MAX_ENTITY_SLOTS) == NULL);
+    for (int slot = 0; slot < PC_MAX_ENTITY_SLOTS; ++slot)
+        assert(Port_EntitySlot(Port_EntityFromSlot(slot)) == slot);
+    Port_SetEntityScriptCtx(&gPlayerEntity.base, &ctx);
+    Port_SelectPlayerContext(previous);
+    assert(Port_GetEntityScriptCtx(&gPlayerEntity.base) == NULL);
+    assert(Port_GetEntityScriptCtx(&gPortPlayerEntities[1].base) == &ctx);
+    Port_SetEntityScriptCtx(&gPortPlayerEntities[1].base, NULL);
+}
+
 int main(void) {
+    CheckEntitySlots();
     Slot s = {0};
     Entity* saved = &gEntities[0].base;
     for (int i = 0; i < 9; ++i)

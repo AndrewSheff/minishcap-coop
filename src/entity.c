@@ -77,8 +77,9 @@ int Port_IsValidEntityAddr(const void* p) {
     if (p == NULL)
         return 0;
     const uintptr_t a = (uintptr_t)p;
-    if (a == (uintptr_t)(void*)&gPlayerEntity)
-        return 1;
+    for (int i = 0; i < PORT_MAX_PLAYERS; ++i)
+        if (p == &gPortPlayerEntities[i].base)
+            return 1;
     if (a >= (uintptr_t)(void*)&gAuxPlayerEntities[0] &&
         a <= (uintptr_t)(void*)&gAuxPlayerEntities[MAX_AUX_PLAYER_ENTITIES - 1])
         return 1;
